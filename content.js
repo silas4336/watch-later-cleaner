@@ -1,0 +1,277 @@
+// 在頁面的 MAIN world 執行：要讀 YouTube 元件的 .data，並透過 ytd-app.resolveCommand
+// 送出 YouTube 自己的指令（驗證交給 YouTube 的網路層，不必碰 cookie）。
+// 不點選單：點選單的作法在背景分頁會失效（YouTube 不渲染彈出選單），而且一次只能刪一部。
+(() => {
+  if (window.__wlCleaner) return;
+  window.__wlCleaner = 1;
+
+  const ITEM = 'ytd-playlist-video-renderer';
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  const items = () => $$(ITEM).filter((e) => e.data?.videoId);
+  const app = () => document.querySelector('ytd-app');
+  const listId = () => new URLSearchParams(location.search).get('list');
+  // dirty：刪過之後「載入下一頁」仍用刪除前的位置，會跳過影片，必須重新整理才能再選
+  let stop = false, busy = false, knownSort = null, dirty = false;
+
+  // 只靠 MutationObserver 等待：背景分頁的 setTimeout 會被 Chrome 節流到最慢一分鐘一次
+  const waitFor = (cond, ms = 30000) => new Promise((resolve) => {
+    if (cond()) return resolve(true);
+    const mo = new MutationObserver(() => { if (cond()) { mo.disconnect(); clearTimeout(t); resolve(true); } });
+    mo.observe(document.querySelector('ytd-app') || document.body, { childList: true, subtree: true });
+    const t = setTimeout(() => { mo.disconnect(); resolve(cond()); }, ms);
+  });
+
+  // ---- edit_playlist 回應：resolveCommand 不回傳結果，只好從 fetch 讀回應確認 STATUS_SUCCEEDED
+  const waiters = [];
+  const origFetch = window.fetch;
+  window.fetch = async function (...a) {
+    const r = await origFetch.apply(this, a);
+    if (waiters.length && String(a[0]?.url ?? a[0]).includes('/youtubei/v1/browse/edit_playlist')) {
+      const w = waiters.shift();
+      r.clone().json().then((j) => w({ http: r.status, status: j.status }), () => w({ http: r.status }));
+    }
+    return r;
+  };
+  const edit = (playlistEditEndpoint) => new Promise((resolve) => {
+    const t = setTimeout(() => resolve({ timeout: true }), 60000);
+    waiters.push((res) => { clearTimeout(t); resolve(res); });
+    app().resolveCommand({
+      commandMetadata: { webCommandMetadata: { sendPost: true, apiUrl: '/youtubei/v1/browse/edit_playlist' } },
+      playlistEditEndpoint,
+    });
+  });
+
+  // ---- 排序：隱藏的 sort 元件順序固定 0手動 1新增(新) 2新增(舊) 3熱門 4發布(新) 5發布(舊)
+  const SORT = ['手動', '新增日期（最新）', '新增日期（最舊）', '最熱門', '發布日期（最新）', '發布日期（最舊）'];
+  const sortItems = () => document.querySelector('yt-sort-filter-sub-menu-renderer')?.data?.subMenuItems ?? [];
+  const text = (e) => e?.textContent.replace(/\s+/g, ' ').trim() || '';
+  // 使用者從下拉選單換排序後隱藏資料不會更新，所以看畫面上的標籤；我們自己用指令換的則以 knownSort 為準（標籤不會更新）
+  const sortIdx = () => {
+    if (knownSort !== null) return knownSort;
+    const titles = sortItems().map((s) => s.title);
+    const chip = $$('chip-bar-view-model chip-view-model').map(text).find((c) => titles.includes(c));
+    return chip ? titles.indexOf(chip) : sortItems().findIndex((s) => s.selected);
+  };
+  async function sortOldestFirst(say) {
+    if (sortIdx() === 2) return;
+    const ep = sortItems()[2]?.serviceEndpoint;
+    if (!ep) throw new Error('找不到排序選項（這個清單不支援排序）');
+    say('切換排序為「新增日期（最舊）」…');
+    const first = items()[0];
+    app().resolveCommand(ep);
+    // 清單會整個換掉：等原本第一部的元件消失或換了內容
+    await waitFor(() => !first?.isConnected || items()[0] !== first || items()[0]?.data?.videoId !== first.data.videoId, 30000);
+    knownSort = 2;
+  }
+
+  async function load(say, need = Infinity) {
+    while (!stop && items().length < need) {
+      const c = document.querySelector('ytd-continuation-item-renderer');
+      if (!c?.data?.continuationEndpoint) break;
+      const n = items().length;
+      say(`載入中… 已載入 ${n} 部`);
+      app().resolveCommand(c.data.continuationEndpoint);
+      if (!(await waitFor(() => items().length > n, 30000))) break;
+    }
+  }
+
+  // ---- 每部影片的欄位（都從 .data 讀，與介面語言無關，只有發布時間是文字）
+  const UNIT = { 分鐘: 1 / 1440, minute: 1 / 1440, 小時: 1 / 24, hour: 1 / 24, 天: 1, day: 1, 週: 7, week: 7, 個月: 30, month: 30, 年: 365, year: 365 };
+  const runs = (t) => t?.simpleText ?? t?.runs?.map((r) => r.text).join('') ?? '';
+  const info = (d) => ({
+    title: runs(d.title),
+    channel: runs(d.shortBylineText),
+    seconds: +d.lengthSeconds || null,
+    // 「已觀看」標記一定附帶百分比，所以只看百分比
+    watched: d.thumbnailOverlays?.find((o) => o.thumbnailOverlayResumePlaybackRenderer)?.thumbnailOverlayResumePlaybackRenderer.percentDurationWatched ?? 0,
+    ageDays: (() => {
+      const m = runs(d.videoInfo).match(/(\d+)\s*(分鐘|小時|天|週|個月|年|minute|hour|day|week|month|year)s?\s*(前|ago)/i);
+      return m ? m[1] * UNIT[m[2].toLowerCase()] : null;
+    })(),
+    playable: d.isPlayable !== false,
+  });
+
+  const WATCH = { any: (w) => true, seen: (w) => w > 0, done: (w) => w >= 90, unseen: (w) => w === 0 };
+  // i 是在「最舊在前」排序下的位置，n 是總數；全部條件 AND
+  const matches = (v, i, n, f) => {
+    if (f.oldest && i >= f.oldest) return false;
+    if (f.keep && n - 1 - i < f.keep) return false;
+    if (!WATCH[f.watch](v.watched)) return false;
+    const hay = (v.title + ' ' + v.channel).toLowerCase();
+    if (f.kw.length && !f.kw.some((k) => hay.includes(k))) return false;
+    if (f.nokw.length && f.nokw.some((k) => hay.includes(k))) return false;
+    if (f.age && !(v.ageDays > f.age)) return false;
+    if (f.shorter && !(v.seconds < f.shorter * 60)) return false;
+    if (f.longer && !(v.seconds > f.longer * 60)) return false;
+    if (f.unplayable && v.playable) return false;
+    return true;
+  };
+
+  // ---- 面板（YouTube 啟用 Trusted Types，不能用 innerHTML）
+  const h = (tag, props = {}, ...kids) => {
+    const e = Object.assign(document.createElement(tag), props);
+    e.append(...kids);
+    return e;
+  };
+  const row = (label, input) => h('label', {}, label, input);
+  const num = (label, id, placeholder = '不限') => row(label, h('input', { id, type: 'number', min: 0, placeholder }));
+  const txt = (label, id) => row(label, h('input', { id, type: 'text', placeholder: '逗號分隔' }));
+  const check = (label, id, checked) => row(label, h('input', { id, type: 'checkbox', checked }));
+  const dropdown = (label, id, opts) => row(label, h('select', { id }, ...opts.map(([value, t]) => h('option', { value, textContent: t }))));
+
+  const host = h('div');
+  const root = host.attachShadow({ mode: 'open' });
+  root.append(
+    h('style', { textContent: `
+      :host { all: initial }
+      .p { position: fixed; right: 16px; bottom: 16px; z-index: 99999; width: 320px; max-height: 85vh; overflow: auto;
+           background: #212121; color: #eee; font: 13px/1.5 sans-serif; border-radius: 12px; padding: 10px 14px; box-shadow: 0 4px 24px #0008 }
+      summary { cursor: pointer; font-weight: 600 } h4 { margin: 8px 0 2px; font-size: 12px; color: #aaa; font-weight: 600 }
+      label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 4px 0 }
+      input[type=text], input[type=number], select { width: 130px; background: #121212; color: #eee; border: 1px solid #555; border-radius: 6px; padding: 3px 6px }
+      button { background: #3a3a3a; color: #eee; border: 0; border-radius: 6px; padding: 5px 10px; cursor: pointer; margin: 6px 4px 0 0 }
+      button.d { background: #c0392b } small { color: #aaa } #st { margin-top: 6px; white-space: pre-wrap }` }),
+    h('details', { className: 'p', open: true },
+      h('summary', { textContent: '稍後觀看清理' }),
+      h('h4', { textContent: '依加入順序' }),
+      num('刪除最舊 N 部', 'oldest'),
+      num('保留最新 N 部', 'keep'),
+      h('h4', { textContent: '依內容' }),
+      dropdown('觀看狀態', 'watch', [['any', '不限'], ['seen', '有看過（任何進度）'], ['done', '看完（≥ 90%）'], ['unseen', '沒看過']]),
+      num('發布超過 N 天', 'age'),
+      num('長度小於 N 分鐘', 'shorter'),
+      num('長度大於 N 分鐘', 'longer'),
+      txt('標題／頻道含', 'kw'),
+      txt('排除（保留）含', 'nokw'),
+      check('只選無法播放的影片', 'unplayable', false),
+      h('small', { textContent: '條件同時成立才會被選中；沒設任何條件不會選影片。' }),
+      h('h4', { textContent: '執行' }),
+      num('每批刪幾部', 'size', '100'),
+      num('每批間隔（秒）', 'gap', '3'),
+      check('模擬（不實際刪除）', 'dry', true),
+      check('刪除前跳出確認', 'ask', true),
+      h('button', { id: 'prev', textContent: '預覽' }),
+      h('button', { id: 'csv', textContent: '匯出 CSV' }),
+      h('button', { id: 'del', className: 'd', textContent: '刪除符合的' }),
+      h('button', { id: 'stop', textContent: '停止' }),
+      h('div', { id: 'st' })));
+  const $ = (id) => root.getElementById(id);
+  const say = (s) => ($('st').textContent = s);
+  const list = (id) => $(id).value.split(/[,，]/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+
+  const filters = () => ({
+    oldest: +$('oldest').value || 0,
+    keep: +$('keep').value || 0,
+    watch: $('watch').value,
+    age: +$('age').value || 0,
+    shorter: +$('shorter').value || 0,
+    longer: +$('longer').value || 0,
+    kw: list('kw'),
+    nokw: list('nokw'),
+    unplayable: $('unplayable').checked,
+  });
+
+  async function select(f) {
+    if (!(f.oldest || f.keep || f.watch !== 'any' || f.age || f.shorter || f.longer || f.kw.length || f.nokw.length || f.unplayable)) {
+      say('請至少設定一個條件');
+      return [];
+    }
+    if (dirty) throw new Error('清單剛被修改過，請先重新整理頁面再操作');
+    if (!sortItems().length) throw new Error('這頁不是可編輯的播放清單');
+    await sortOldestFirst(say);
+    // 只限「刪除最舊 N 部」時，最上面 N 部就夠了，不必載入整份清單
+    const onlyOldest = f.oldest && !f.keep;
+    await load(say, onlyOldest ? f.oldest : Infinity);
+    const all = items();
+    if (all.some((e) => !e.data.setVideoId)) throw new Error('這個帳號的清單版面沒有 setVideoId，無法批次移除');
+    const hit = all.filter((e, i) => matches(info(e.data), i, all.length, f));
+    all.forEach((e) => { e.style.outline = ''; });
+    hit.forEach((e) => { e.style.outline = '3px solid #e74c3c'; });
+    const watchedN = hit.filter((e) => info(e.data).watched > 0).length;
+    say(`已載入 ${all.length} 部${onlyOldest ? '（只載入需要的部分）' : ''}，符合 ${hit.length} 部（紅框），其中有看過 ${watchedN} 部`);
+    return hit;
+  }
+
+  const run = (fn) => async () => {
+    if (busy) return;
+    busy = true; stop = false;
+    try { await fn(); } catch (e) { say('錯誤：' + e.message); console.error('[WL cleaner]', e); }
+    busy = false;
+  };
+
+  $('prev').onclick = run(() => select(filters()));
+  $('stop').onclick = () => { stop = true; say('停止中…（這一批送完就停）'); };
+
+  $('csv').onclick = run(async () => {
+    const hit = await select(filters());
+    if (!hit.length) return;
+    const q = (s) => `"${String(s).replace(/"/g, '""')}"`;
+    const rows = hit.map((e) => {
+      const v = info(e.data);
+      return [e.data.videoId, v.title, v.channel, v.seconds, v.watched, runs(e.data.videoInfo), `https://www.youtube.com/watch?v=${e.data.videoId}`].map(q).join(',');
+    });
+    const blob = new Blob(['﻿videoId,標題,頻道,秒數,觀看%,資訊,網址\n' + rows.join('\n')], { type: 'text/csv' });
+    h('a', { href: URL.createObjectURL(blob), download: `watch-later-${Date.now()}.csv` }).click();
+    say(`已匯出 ${hit.length} 部`);
+  });
+
+  $('del').onclick = run(async () => {
+    const hit = await select(filters());
+    if (!hit.length || stop) return;
+    const dry = $('dry').checked;
+    if (!dry && $('ask').checked && !confirm(`確定要從清單永久移除 ${hit.length} 部影片？此動作無法復原。`)) return;
+    const size = Math.min(+$('size').value || 100, 200);
+    const gap = ($('gap').value === '' ? 3 : +$('gap').value) * 1000;
+    let done = 0, delay = gap;
+    for (let i = 0; i < hit.length && !stop; ) {
+      const chunk = hit.slice(i, i + size);
+      if (dry) {
+        done += chunk.length;
+        i += chunk.length;
+        say(`模擬 ${done} / ${hit.length}`);
+        continue;
+      }
+      const res = await edit({
+        playlistId: listId(),
+        actions: chunk.map((e) => ({ setVideoId: e.data.setVideoId, action: 'ACTION_REMOVE_VIDEO' })),
+      });
+      if (res.status === 'STATUS_SUCCEEDED') {
+        dirty = true;
+        chunk.forEach((e) => e.remove());
+        done += chunk.length;
+        i += chunk.length;
+        delay = gap;
+        say(`已移除 ${done} / ${hit.length}`);
+      } else {
+        // 失敗多半是被限速：退避加倍後重試同一批，太久就放棄
+        delay = Math.max(delay * 2, 5000);
+        if (delay > 5 * 60 * 1000) throw new Error(`連續失敗，已停止。已移除 ${done} 部。最後回應：${JSON.stringify(res)}`);
+        say(`這批失敗（${JSON.stringify(res)}），${delay / 1000} 秒後重試… 已移除 ${done} / ${hit.length}`);
+      }
+      if (i < hit.length && !stop) await sleep(delay);
+    }
+    const msg = `${stop ? '已停止' : '完成'}，${dry ? '模擬' : '移除'} ${done} 部。`;
+    if (!dirty) return say(msg);
+    // 重新整理讓清單位置與總數歸零重算；結果訊息帶過去顯示
+    try { sessionStorage.wlCleanerMsg = msg; } catch {}
+    say(msg + '重新整理中…');
+    location.reload();
+  });
+
+  try {
+    if (sessionStorage.wlCleanerMsg) {
+      say(sessionStorage.wlCleanerMsg + '（頁面已重新整理，上方總數為最新）');
+      sessionStorage.removeItem('wlCleanerMsg');
+    }
+  } catch {}
+
+  // ---- 只在播放清單頁顯示（YouTube 是 SPA，要聽導覽事件）
+  const sync = () => {
+    knownSort = null;
+    if (location.pathname === '/playlist') document.body.append(host);
+    else host.remove();
+  };
+  document.addEventListener('yt-navigate-finish', sync);
+  sync();
+})();

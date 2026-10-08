@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Watch Later Cleaner for YouTube",
+  "version": "3.0.0",
+  "description": "批次清理 YouTube 稍後觀看與播放清單：依加入順序、觀看狀態、長度、發布時間、關鍵字篩選後一次移除。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/*"],
+      "js": ["content.js"],
+      "world": "MAIN"
+    }
+  ]
+}
