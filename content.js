@@ -79,7 +79,18 @@
   }
 
   // ---- 每部影片的欄位（都從 .data 讀，與介面語言無關，只有發布時間是文字）
-  const UNIT = { 分鐘: 1 / 1440, minute: 1 / 1440, 小時: 1 / 24, hour: 1 / 24, 天: 1, day: 1, 週: 7, week: 7, 個月: 30, month: 30, 年: 365, year: 365 };
+  // 發布時間單位：繁中、簡中、英文、日文介面；認不得的文字 ageDays 是 null，「發布超過 N 天」就不會選中
+  const UNIT = {
+    秒: 1 / 86400, second: 1 / 86400,
+    分鐘: 1 / 1440, 分钟: 1 / 1440, 分: 1 / 1440, minute: 1 / 1440,
+    小時: 1 / 24, 小时: 1 / 24, 時間: 1 / 24, hour: 1 / 24,
+    天: 1, 日: 1, day: 1,
+    週間: 7, 週: 7, 周: 7, week: 7,
+    個月: 30, 个月: 30, か月: 30, ヶ月: 30, month: 30,
+    年: 365, year: 365,
+  };
+  // 長的單位排前面，「週間」才不會只吃到「週」
+  const AGE_RE = new RegExp(`(\\d+)\\s*(${Object.keys(UNIT).sort((a, b) => b.length - a.length).join('|')})s?\\s*(前|ago)`, 'i');
   const runs = (t) => t?.simpleText ?? t?.runs?.map((r) => r.text).join('') ?? '';
   const info = (d) => ({
     title: runs(d.title),
@@ -88,7 +99,7 @@
     // 「已觀看」標記一定附帶百分比，所以只看百分比
     watched: d.thumbnailOverlays?.find((o) => o.thumbnailOverlayResumePlaybackRenderer)?.thumbnailOverlayResumePlaybackRenderer.percentDurationWatched ?? 0,
     ageDays: (() => {
-      const m = runs(d.videoInfo).match(/(\d+)\s*(分鐘|小時|天|週|個月|年|minute|hour|day|week|month|year)s?\s*(前|ago)/i);
+      const m = runs(d.videoInfo).match(AGE_RE);
       return m ? m[1] * UNIT[m[2].toLowerCase()] : null;
     })(),
     playable: d.isPlayable !== false,
