@@ -34,8 +34,10 @@
     return r;
   };
   const edit = (playlistEditEndpoint) => new Promise((resolve) => {
-    const t = setTimeout(() => resolve({ timeout: true }), 60000);
-    waiters.push((res) => { clearTimeout(t); resolve(res); });
+    const w = (res) => { clearTimeout(t); resolve(res); };
+    // 逾時要把自己從佇列拿掉，否則下一批的回應會被這個過期的 waiter 吃掉，之後每批都錯位逾時
+    const t = setTimeout(() => { const k = waiters.indexOf(w); if (k >= 0) waiters.splice(k, 1); resolve({ timeout: true }); }, 60000);
+    waiters.push(w);
     app().resolveCommand({
       commandMetadata: { webCommandMetadata: { sendPost: true, apiUrl: '/youtubei/v1/browse/edit_playlist' } },
       playlistEditEndpoint,
@@ -102,7 +104,8 @@
     if (f.kw.length && !f.kw.some((k) => hay.includes(k))) return false;
     if (f.nokw.length && f.nokw.some((k) => hay.includes(k))) return false;
     if (f.age && !(v.ageDays > f.age)) return false;
-    if (f.shorter && !(v.seconds < f.shorter * 60)) return false;
+    // 直播、首播等沒有長度（null），不能當成 0 秒而被「長度小於」選中
+    if (f.shorter && !(v.seconds != null && v.seconds < f.shorter * 60)) return false;
     if (f.longer && !(v.seconds > f.longer * 60)) return false;
     if (f.unplayable && v.playable) return false;
     return true;
@@ -155,7 +158,7 @@
       h('button', { id: 'csv', textContent: '匯出 CSV' }),
       h('button', { id: 'del', className: 'd', textContent: '刪除符合的' }),
       h('button', { id: 'stop', textContent: '停止' }),
-      h('div', { id: 'st' })));
+      h('div', { id: 'st', role: 'status', ariaLive: 'polite' })));
   const $ = (id) => root.getElementById(id);
   const say = (s) => ($('st').textContent = s);
   const list = (id) => $(id).value.split(/[,，]/).map((s) => s.trim().toLowerCase()).filter(Boolean);
@@ -212,7 +215,9 @@
       return [e.data.videoId, v.title, v.channel, v.seconds, v.watched, runs(e.data.videoInfo), `https://www.youtube.com/watch?v=${e.data.videoId}`].map(q).join(',');
     });
     const blob = new Blob(['﻿videoId,標題,頻道,秒數,觀看%,資訊,網址\n' + rows.join('\n')], { type: 'text/csv' });
-    h('a', { href: URL.createObjectURL(blob), download: `watch-later-${Date.now()}.csv` }).click();
+    const url = URL.createObjectURL(blob);
+    h('a', { href: url, download: `watch-later-${Date.now()}.csv` }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
     say(`已匯出 ${hit.length} 部`);
   });
 
