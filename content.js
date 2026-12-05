@@ -305,7 +305,8 @@
     const msg = `${stop ? '已停止' : '完成'}，${dry ? '模擬' : '移除'} ${done} 部。`;
     if (!dirty) return say(msg);
     // 重新整理讓清單位置與總數歸零重算；結果訊息帶過去顯示
-    try { sessionStorage.wlCleanerMsg = msg; } catch {}
+    // sessionStorage 被瀏覽器設定封鎖時會丟錯：照樣重新整理，只是看不到結果訊息
+    try { sessionStorage.wlCleanerMsg = msg; } catch (e) { console.warn('[WL cleaner] 無法暫存結果訊息，重新整理後不會顯示', e); }
     say(msg + '重新整理中…');
     location.reload();
   });
@@ -315,7 +316,9 @@
       say(sessionStorage.wlCleanerMsg + '（頁面已重新整理，上方總數為最新）');
       sessionStorage.removeItem('wlCleanerMsg');
     }
-  } catch {}
+  } catch (e) {
+    console.warn('[WL cleaner] 無法讀取上次的結果訊息', e);
+  }
 
   // ---- 只在播放清單頁顯示（YouTube 是 SPA，要聽導覽事件）
   const sync = () => {
