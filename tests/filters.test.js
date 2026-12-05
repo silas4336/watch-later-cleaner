@@ -1,4 +1,4 @@
-// 篩選邏輯的單元測試：node --test tests/
+// 篩選邏輯的單元測試：在專案根目錄執行 node --test（Node 22 會把 node --test tests/ 的資料夾當成模組而失敗）
 // content.js 是整包 IIFE、要在 YouTube 頁面執行，這裡只取出「每部影片的欄位」到「面板」之間的純函式來測。
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -10,7 +10,10 @@ const src = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
 const start = src.indexOf('// ---- 每部影片的欄位');
 const end = src.indexOf('// ---- 面板');
 assert.ok(start > 0 && end > start, 'content.js 的區段標記不見了，請同步更新測試');
-const { info, matches } = vm.runInNewContext(src.slice(start, end) + '\n({ info, matches });');
+const { info, matches, parseFilters, runSettings, csvCell } = vm.runInNewContext(
+  src.slice(start, end) + '\n({ info, matches, parseFilters, runSettings, csvCell });');
+// vm 裡建立的物件原型和這邊不同，deepEqual 前先轉成一般物件
+const plain = (o) => JSON.parse(JSON.stringify(o));
 
 const video = (o = {}) => ({
   title: { simpleText: o.title ?? 'Some video' },
@@ -100,4 +103,43 @@ test('關鍵字含與排除（標題或頻道，不分大小寫）', () => {
 test('只選無法播放的影片', () => {
   assert.equal(matches(info(video({ isPlayable: false })), 0, 1, F({ unplayable: true })), true);
   assert.equal(matches(info(video({})), 0, 1, F({ unplayable: true })), false);
+});
+
+test('面板輸入：留白是不限，數字照填，關鍵字用半形或全形逗號分隔', () => {
+  const f = parseFilters({ oldest: '', keep: ' ', watch: 'seen', age: '30', shorter: '1.5', longer: '0',
+    kw: 'Live, 演唱會，ASMR ,', nokw: '', unplayable: false });
+  assert.deepEqual(plain(f), { oldest: 0, keep: 0, watch: 'seen', age: 30, shorter: 1.5, longer: 0,
+    kw: ['live', '演唱會', 'asmr'], nokw: [], unplayable: false });
+  assert.equal(parseFilters({}).watch, 'any');
+});
+
+test('面板輸入：負數、小數筆數、打錯的字會擋下並指出欄位（以前「保留最新 -5 部」會全選）', () => {
+  const bad = [
+    [{ keep: '-5' }, /「保留最新 N 部」要填 0 以上的整數/],
+    [{ oldest: '2.5' }, /「刪除最舊 N 部」要填 0 以上的整數/],
+    [{ age: '-1' }, /「發布超過 N 天」要填 0 以上的數字/],
+    [{ longer: '-1' }, /「長度大於 N 分鐘」/],
+    [{ shorter: 'NaN' }, /「長度小於 N 分鐘」/],
+    [{ age: 'Infinity' }, /「發布超過 N 天」/],
+    [{ watch: 'constructor' }, /「觀看狀態」的選項不正確/],
+  ];
+  for (const [input, msg] of bad) assert.throws(() => parseFilters(input), msg, JSON.stringify(input));
+});
+
+test('每批筆數與間隔：留白用預設、0 部當預設、上限 200，負數或小數擋下（以前 0.5 部會無限迴圈）', () => {
+  assert.deepEqual(plain(runSettings({ size: '', gap: '' })), { size: 100, gapMs: 3000 });
+  assert.deepEqual(plain(runSettings({ size: '0', gap: '0' })), { size: 100, gapMs: 0 });
+  assert.deepEqual(plain(runSettings({ size: '500', gap: '1.5' })), { size: 200, gapMs: 1500 });
+  for (const size of ['0.5', '-5', 'NaN']) assert.throws(() => runSettings({ size, gap: '' }), /「每批刪幾部」/, size);
+  assert.throws(() => runSettings({ size: '', gap: '-1' }), /「每批間隔（秒）」/);
+});
+
+test('CSV 儲存格：公式開頭補單引號、雙引號加倍、沒有值留白', () => {
+  assert.equal(csvCell('=HYPERLINK("http://evil.example","x")'), `"'=HYPERLINK(""http://evil.example"",""x"")"`);
+  for (const s of ['+1', '-1+2', '@SUM(A1)', String.fromCharCode(9) + 'x', String.fromCharCode(13) + 'x']) {
+    assert.equal(csvCell(s), `"'${s}"`, JSON.stringify(s));
+  }
+  assert.equal(csvCell('Normal title = ok'), '"Normal title = ok"');
+  assert.equal(csvCell(120), '"120"');
+  assert.equal(csvCell(null), '""');
 });

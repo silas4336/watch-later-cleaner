@@ -122,6 +122,41 @@
     return true;
   };
 
+  // 面板數字欄位的檢查：留白是不限；負數、小數筆數、打錯的字一律擋下並指出欄位。
+  // 以前這些會被當成「不限」或反過來全選（「保留最新 -5 部」會選中整份清單），每批 0.5 部還會讓迴圈卡死
+  const number = (raw, label, integer = false) => {
+    const s = String(raw ?? '').trim();
+    if (s === '') return 0;
+    const n = Number(s);
+    if (!Number.isFinite(n) || n < 0 || (integer && !Number.isInteger(n))) {
+      throw new Error(`「${label}」要填 0 以上的${integer ? '整數' : '數字'}，或留白`);
+    }
+    return n;
+  };
+  const keywords = (raw) => String(raw ?? '').split(/[,，]/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const parseFilters = (v) => {
+    const watch = String(v.watch ?? 'any');
+    if (!Object.hasOwn(WATCH, watch)) throw new Error('「觀看狀態」的選項不正確');
+    return {
+      oldest: number(v.oldest, '刪除最舊 N 部', true),
+      keep: number(v.keep, '保留最新 N 部', true),
+      watch,
+      age: number(v.age, '發布超過 N 天'),
+      shorter: number(v.shorter, '長度小於 N 分鐘'),
+      longer: number(v.longer, '長度大於 N 分鐘'),
+      kw: keywords(v.kw),
+      nokw: keywords(v.nokw),
+      unplayable: v.unplayable === true,
+    };
+  };
+  // 每批填 0 或留白用預設 100 部，上限 200；間隔留白是 3 秒
+  const runSettings = (v) => ({
+    size: Math.min(number(v.size, '每批刪幾部', true) || 100, 200),
+    gapMs: (String(v.gap ?? '').trim() === '' ? 3 : number(v.gap, '每批間隔（秒）')) * 1000,
+  });
+  // 匯出 CSV：標題、頻道是上傳者取的，開頭是 = + - @ 的儲存格會被試算表當公式執行，前面補 ' 當成文字
+  const csvCell = (s) => `"${String(s ?? '').replace(/^[=+@\t\r-]/, "'$&").replace(/"/g, '""')}"`;
+
   // ---- 面板（YouTube 啟用 Trusted Types，不能用 innerHTML）
   const h = (tag, props = {}, ...kids) => {
     const e = Object.assign(document.createElement(tag), props);
@@ -172,17 +207,18 @@
       h('div', { id: 'st', role: 'status', ariaLive: 'polite' })));
   const $ = (id) => root.getElementById(id);
   const say = (s) => ($('st').textContent = s);
-  const list = (id) => $(id).value.split(/[,，]/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+  // 數字欄位打了不是數字的字（例如 1e）時 value 是空字串，要看 badInput 才分得出來，不能當成留白
+  const val = (id) => ($(id).validity?.badInput ? 'NaN' : $(id).value);
 
-  const filters = () => ({
-    oldest: +$('oldest').value || 0,
-    keep: +$('keep').value || 0,
-    watch: $('watch').value,
-    age: +$('age').value || 0,
-    shorter: +$('shorter').value || 0,
-    longer: +$('longer').value || 0,
-    kw: list('kw'),
-    nokw: list('nokw'),
+  const filters = () => parseFilters({
+    oldest: val('oldest'),
+    keep: val('keep'),
+    watch: val('watch'),
+    age: val('age'),
+    shorter: val('shorter'),
+    longer: val('longer'),
+    kw: val('kw'),
+    nokw: val('nokw'),
     unplayable: $('unplayable').checked,
   });
 
@@ -220,10 +256,9 @@
   $('csv').onclick = run(async () => {
     const hit = await select(filters());
     if (!hit.length) return;
-    const q = (s) => `"${String(s).replace(/"/g, '""')}"`;
     const rows = hit.map((e) => {
       const v = info(e.data);
-      return [e.data.videoId, v.title, v.channel, v.seconds, v.watched, runs(e.data.videoInfo), `https://www.youtube.com/watch?v=${e.data.videoId}`].map(q).join(',');
+      return [e.data.videoId, v.title, v.channel, v.seconds, v.watched, runs(e.data.videoInfo), `https://www.youtube.com/watch?v=${e.data.videoId}`].map(csvCell).join(',');
     });
     const blob = new Blob(['﻿videoId,標題,頻道,秒數,觀看%,資訊,網址\n' + rows.join('\n')], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
@@ -233,13 +268,13 @@
   });
 
   $('del').onclick = run(async () => {
+    // 先檢查每批筆數與間隔，免得載入整份清單後才發現填錯
+    const { size, gapMs } = runSettings({ size: val('size'), gap: val('gap') });
     const hit = await select(filters());
     if (!hit.length || stop) return;
     const dry = $('dry').checked;
     if (!dry && $('ask').checked && !confirm(`確定要從清單永久移除 ${hit.length} 部影片？此動作無法復原。`)) return;
-    const size = Math.min(+$('size').value || 100, 200);
-    const gap = ($('gap').value === '' ? 3 : +$('gap').value) * 1000;
-    let done = 0, delay = gap;
+    let done = 0, delay = gapMs;
     for (let i = 0; i < hit.length && !stop; ) {
       const chunk = hit.slice(i, i + size);
       if (dry) {
@@ -257,7 +292,7 @@
         chunk.forEach((e) => e.remove());
         done += chunk.length;
         i += chunk.length;
-        delay = gap;
+        delay = gapMs;
         say(`已移除 ${done} / ${hit.length}`);
       } else {
         // 失敗多半是被限速：退避加倍後重試同一批，太久就放棄
