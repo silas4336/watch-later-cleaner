@@ -10,8 +10,8 @@ const src = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
 const start = src.indexOf('// ---- 每部影片的欄位');
 const end = src.indexOf('// ---- 面板');
 assert.ok(start > 0 && end > start, 'content.js 的區段標記不見了，請同步更新測試');
-const { info, matches, parseFilters, runSettings, csvCell } = vm.runInNewContext(
-  src.slice(start, end) + '\n({ info, matches, parseFilters, runSettings, csvCell });');
+const { info, matches, parseFilters, runSettings, csvCell, backoff } = vm.runInNewContext(
+  src.slice(start, end) + '\n({ info, matches, parseFilters, runSettings, csvCell, backoff });');
 // vm 裡建立的物件原型和這邊不同，deepEqual 前先轉成一般物件
 const plain = (o) => JSON.parse(JSON.stringify(o));
 
@@ -142,4 +142,37 @@ test('CSV 儲存格：公式開頭補單引號、雙引號加倍、沒有值留�
   assert.equal(csvCell('Normal title = ok'), '"Normal title = ok"');
   assert.equal(csvCell(120), '"120"');
   assert.equal(csvCell(null), '""');
+});
+
+test('失敗退避：間隔加倍、至少 5 秒，超過 5 分鐘放棄', () => {
+  assert.equal(backoff(0), 5000);
+  assert.equal(backoff(3000), 6000);
+  assert.equal(backoff(150000), 300000);
+  assert.equal(backoff(150001), null);
+  // 從預設 3 秒一路失敗：6、12、24、48、96、192 秒後放棄，總共重試 6 次
+  let d = 3000, tries = 0;
+  while ((d = backoff(d)) !== null) tries++;
+  assert.equal(tries, 6);
+});
+
+test('觀看百分比、長度 0 秒與多段標題', () => {
+  const v = info({ title: { runs: [{ text: 'Part ' }, { text: 'One' }] }, lengthSeconds: '0',
+    thumbnailOverlays: [{ thumbnailOverlayTimeStatusRenderer: {} }, { thumbnailOverlayResumePlaybackRenderer: { percentDurationWatched: 40 } }] });
+  assert.equal(v.title, 'Part One');
+  assert.equal(v.channel, '');
+  assert.equal(v.seconds, null);
+  assert.equal(v.watched, 40);
+  assert.equal(v.ageDays, null);
+});
+
+test('觀看次數裡的數字不會被當成發布時間', () => {
+  assert.equal(info(video({ age: '1,234 次觀看' })).ageDays, null);
+  assert.equal(info(video({ age: '12K views' })).ageDays, null);
+});
+
+test('多個條件同時成立才選中（AND）', () => {
+  const v = info(video({ title: 'Old talk', lengthSeconds: '3600', age: '3 年前', watched: 100 }));
+  assert.equal(matches(v, 0, 5, F({ watch: 'done', age: 365, longer: 30, kw: ['talk'] })), true);
+  assert.equal(matches(v, 0, 5, F({ watch: 'done', age: 365, longer: 90, kw: ['talk'] })), false);
+  assert.equal(matches(v, 4, 5, F({ watch: 'done', keep: 1 })), false);
 });

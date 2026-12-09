@@ -6,13 +6,21 @@
   window.__wlCleaner = 1;
 
   const ITEM = 'ytd-playlist-video-renderer';
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const items = () => $$(ITEM).filter((e) => e.data?.videoId);
   const app = () => document.querySelector('ytd-app');
   const listId = () => new URLSearchParams(location.search).get('list');
-  // dirty：刪過之後「載入下一頁」仍用刪除前的位置，會跳過影片，必須重新整理才能再選
-  let stop = false, busy = false, knownSort = null, dirty = false;
+  // dirtyList：刪過影片的清單 ID。刪過之後「載入下一頁」仍用刪除前的位置，會跳過影片，必須重新整理才能再選
+  // runList：正在執行的清單 ID，導覽後 ID 變了就停
+  let stop = false, busy = false, knownSort = null, dirtyList = null, runList = null;
+  // 等待中按「停止」或離開清單要立刻醒來；不用短間隔輪詢，背景分頁的計時器鏈會被 Chrome 節流到一分鐘一次
+  let wake = null;
+  const pause = (ms) => new Promise((resolve) => {
+    const done = () => { clearTimeout(t); wake = null; resolve(); };
+    const t = setTimeout(done, ms);
+    wake = done;
+  });
+  const halt = () => { stop = true; wake?.(); };
 
   // 只靠 MutationObserver 等待：背景分頁的 setTimeout 會被 Chrome 節流到最慢一分鐘一次
   const waitFor = (cond, ms = 30000) => new Promise((resolve) => {
@@ -67,15 +75,18 @@
     knownSort = 2;
   }
 
+  // 回傳是否載入到需要的數量（或整份清單）；逾時或按停止時是 false
+  const more = () => document.querySelector('ytd-continuation-item-renderer')?.data?.continuationEndpoint;
   async function load(say, need = Infinity) {
     while (!stop && items().length < need) {
-      const c = document.querySelector('ytd-continuation-item-renderer');
-      if (!c?.data?.continuationEndpoint) break;
+      const c = more();
+      if (!c) break;
       const n = items().length;
       say(`載入中… 已載入 ${n} 部`);
-      app().resolveCommand(c.data.continuationEndpoint);
+      app().resolveCommand(c);
       if (!(await waitFor(() => items().length > n, 30000))) break;
     }
+    return items().length >= need || !more();
   }
 
   // ---- 每部影片的欄位（都從 .data 讀，與介面語言無關，只有發布時間是文字）
@@ -156,6 +167,11 @@
   });
   // 匯出 CSV：標題、頻道是上傳者取的，開頭是 = + - @ 的儲存格會被試算表當公式執行，前面補 ' 當成文字
   const csvCell = (s) => `"${String(s ?? '').replace(/^[=+@\t\r-]/, "'$&").replace(/"/g, '""')}"`;
+  // 這批失敗多半是被限速：間隔加倍、至少 5 秒；超過 5 分鐘就放棄（回傳 null）
+  const backoff = (delay) => {
+    const d = Math.max(delay * 2, 5000);
+    return d > 5 * 60 * 1000 ? null : d;
+  };
 
   // ---- 面板（YouTube 啟用 Trusted Types，不能用 innerHTML）
   const h = (tag, props = {}, ...kids) => {
@@ -227,31 +243,33 @@
       say('請至少設定一個條件');
       return [];
     }
-    if (dirty) throw new Error('清單剛被修改過，請先重新整理頁面再操作');
+    if (dirtyList !== null && dirtyList === listId()) throw new Error('清單剛被修改過，請先重新整理頁面再操作');
     if (!sortItems().length) throw new Error('這頁不是可編輯的播放清單');
     await sortOldestFirst(say);
     // 只限「刪除最舊 N 部」時，最上面 N 部就夠了，不必載入整份清單
     const onlyOldest = f.oldest && !f.keep;
-    await load(say, onlyOldest ? f.oldest : Infinity);
+    const complete = await load(say, onlyOldest ? f.oldest : Infinity);
     const all = items();
     if (all.some((e) => !e.data.setVideoId)) throw new Error('這個帳號的清單版面沒有 setVideoId，無法批次移除');
     const hit = all.filter((e, i) => matches(info(e.data), i, all.length, f));
     all.forEach((e) => { e.style.outline = ''; });
     hit.forEach((e) => { e.style.outline = '3px solid #e74c3c'; });
+    // 載入逾時或中途停止時，結果只含已載入的部分，要講清楚，免得以為整份清單都檢查過了
+    const partial = complete ? '' : '。注意：清單沒有載入完整，結果只含已載入的部分';
     const watchedN = hit.filter((e) => info(e.data).watched > 0).length;
-    say(`已載入 ${all.length} 部${onlyOldest ? '（只載入需要的部分）' : ''}，符合 ${hit.length} 部（紅框），其中有看過 ${watchedN} 部`);
+    say(`已載入 ${all.length} 部${onlyOldest ? '（只載入需要的部分）' : ''}，符合 ${hit.length} 部（紅框），其中有看過 ${watchedN} 部${partial}`);
     return hit;
   }
 
   const run = (fn) => async () => {
     if (busy) return;
-    busy = true; stop = false;
+    busy = true; stop = false; runList = listId();
     try { await fn(); } catch (e) { say('錯誤：' + e.message); console.error('[WL cleaner]', e); }
     busy = false;
   };
 
   $('prev').onclick = run(() => select(filters()));
-  $('stop').onclick = () => { stop = true; say('停止中…（這一批送完就停）'); };
+  $('stop').onclick = () => { halt(); say('停止中…（這一批送完就停）'); };
 
   $('csv').onclick = run(async () => {
     const hit = await select(filters());
@@ -274,6 +292,8 @@
     if (!hit.length || stop) return;
     const dry = $('dry').checked;
     if (!dry && $('ask').checked && !confirm(`確定要從清單永久移除 ${hit.length} 部影片？此動作無法復原。`)) return;
+    // 清單 ID 在開始時固定：中途換到別的清單（YouTube 是 SPA）時，不能拿新網址的 ID 送出這份清單的 setVideoId
+    const pid = listId();
     let done = 0, delay = gapMs;
     for (let i = 0; i < hit.length && !stop; ) {
       const chunk = hit.slice(i, i + size);
@@ -284,26 +304,29 @@
         continue;
       }
       const res = await edit({
-        playlistId: listId(),
+        playlistId: pid,
         actions: chunk.map((e) => ({ setVideoId: e.data.setVideoId, action: 'ACTION_REMOVE_VIDEO' })),
       });
       if (res.status === 'STATUS_SUCCEEDED') {
-        dirty = true;
+        dirtyList = pid;
         chunk.forEach((e) => e.remove());
         done += chunk.length;
         i += chunk.length;
         delay = gapMs;
         say(`已移除 ${done} / ${hit.length}`);
       } else {
-        // 失敗多半是被限速：退避加倍後重試同一批，太久就放棄
-        delay = Math.max(delay * 2, 5000);
-        if (delay > 5 * 60 * 1000) throw new Error(`連續失敗，已停止。已移除 ${done} 部。最後回應：${JSON.stringify(res)}`);
+        // 退避後重試同一批，太久就放棄
+        const next = backoff(delay);
+        if (next === null) throw new Error(`連續失敗，已停止。已移除 ${done} 部。最後回應：${JSON.stringify(res)}`);
+        delay = next;
         say(`這批失敗（${JSON.stringify(res)}），${delay / 1000} 秒後重試… 已移除 ${done} / ${hit.length}`);
       }
-      if (i < hit.length && !stop) await sleep(delay);
+      if (i < hit.length && !stop) await pause(delay);
     }
     const msg = `${stop ? '已停止' : '完成'}，${dry ? '模擬' : '移除'} ${done} 部。`;
-    if (!dirty) return say(msg);
+    if (dirtyList !== pid) return say(msg);
+    // 已經離開這份清單：不重新整理使用者現在看的頁面
+    if (listId() !== pid || location.pathname !== '/playlist') return say(msg + '（已離開原本的清單，回去時請重新整理）');
     // 重新整理讓清單位置與總數歸零重算；結果訊息帶過去顯示
     // sessionStorage 被瀏覽器設定封鎖時會丟錯：照樣重新整理，只是看不到結果訊息
     try { sessionStorage.wlCleanerMsg = msg; } catch (e) { console.warn('[WL cleaner] 無法暫存結果訊息，重新整理後不會顯示', e); }
@@ -323,6 +346,8 @@
   // ---- 只在播放清單頁顯示（YouTube 是 SPA，要聽導覽事件）
   const sync = () => {
     knownSort = null;
+    // 執行中離開這份清單就停下（這一批送完就停）；同一份清單內換排序不算
+    if (busy && listId() !== runList) halt();
     if (location.pathname === '/playlist') document.body.append(host);
     else host.remove();
   };
