@@ -14,20 +14,27 @@
   // runList：正在執行的清單 ID，導覽後 ID 變了就停
   let stop = false, busy = false, knownSort = null, dirtyList = null, runList = null;
   // 等待中按「停止」或離開清單要立刻醒來；不用短間隔輪詢，背景分頁的計時器鏈會被 Chrome 節流到一分鐘一次
-  let wake = null;
+  // 退避等待、等載入、等換排序都登記在這裡，停止時一起叫醒
+  const wakers = new Set();
   const pause = (ms) => new Promise((resolve) => {
-    const done = () => { clearTimeout(t); wake = null; resolve(); };
+    const done = () => { clearTimeout(t); wakers.delete(done); resolve(); };
     const t = setTimeout(done, ms);
-    wake = done;
+    wakers.add(done);
   });
-  const halt = () => { stop = true; wake?.(); };
+  const halt = () => { stop = true; [...wakers].forEach((w) => w()); };
+  // 離開開始時的那份清單（換清單，或點進清單裡的影片到 /watch?list=…）就算切走
+  const leftRun = () => location.pathname !== '/playlist' || listId() !== runList;
 
   // 只靠 MutationObserver 等待：背景分頁的 setTimeout 會被 Chrome 節流到最慢一分鐘一次
+  // 按停止時立刻醒來，回傳當下條件是否成立
   const waitFor = (cond, ms = 30000) => new Promise((resolve) => {
     if (cond()) return resolve(true);
-    const mo = new MutationObserver(() => { if (cond()) { mo.disconnect(); clearTimeout(t); resolve(true); } });
+    const finish = (r) => { mo.disconnect(); clearTimeout(t); wakers.delete(onHalt); resolve(r); };
+    const onHalt = () => finish(cond());
+    const mo = new MutationObserver(() => { if (cond()) finish(true); });
     mo.observe(document.querySelector('ytd-app') || document.body, { childList: true, subtree: true });
-    const t = setTimeout(() => { mo.disconnect(); resolve(cond()); }, ms);
+    const t = setTimeout(() => finish(cond()), ms);
+    wakers.add(onHalt);
   });
 
   // ---- edit_playlist 回應：resolveCommand 不回傳結果，只好從 fetch 讀回應確認 STATUS_SUCCEEDED
@@ -71,7 +78,10 @@
     const first = items()[0];
     app().resolveCommand(ep);
     // 清單會整個換掉：等原本第一部的元件消失或換了內容
-    await waitFor(() => !first?.isConnected || items()[0] !== first || items()[0]?.data?.videoId !== first.data.videoId, 30000);
+    const changed = await waitFor(() => !first?.isConnected || items()[0] !== first || items()[0]?.data?.videoId !== first.data.videoId, 30000);
+    // 沒等到清單換掉就不能當成「最舊在前」：照舊順序算「最舊 N 部」會選到別的影片
+    if (stop) throw new Error('已停止，沒有刪除任何影片');
+    if (!changed) throw new Error('切換排序逾時，請重新整理頁面後再試');
     knownSort = 2;
   }
 
@@ -249,6 +259,8 @@
     // 只限「刪除最舊 N 部」時，最上面 N 部就夠了，不必載入整份清單
     const onlyOldest = f.oldest && !f.keep;
     const complete = await load(say, onlyOldest ? f.oldest : Infinity);
+    // 載入途中切走：畫面上已經是別的清單的影片，不能拿來算
+    if (leftRun()) throw new Error('已離開原本的清單，沒有刪除任何影片');
     const all = items();
     if (all.some((e) => !e.data.setVideoId)) throw new Error('這個帳號的清單版面沒有 setVideoId，無法批次移除');
     const hit = all.filter((e, i) => matches(info(e.data), i, all.length, f));
@@ -262,18 +274,23 @@
   }
 
   const run = (fn) => async () => {
-    if (busy) return;
+    if (busy) return say('上一個動作還在進行，請等它結束或先按「停止」');
     busy = true; stop = false; runList = listId();
     try { await fn(); } catch (e) { say('錯誤：' + e.message); console.error('[WL cleaner]', e); }
     busy = false;
   };
 
   $('prev').onclick = run(() => select(filters()));
-  $('stop').onclick = () => { halt(); say('停止中…（這一批送完就停）'); };
+  $('stop').onclick = () => {
+    if (!busy) return say('目前沒有進行中的動作');
+    halt();
+    say('停止中…（這一批送完就停）');
+  };
 
   $('csv').onclick = run(async () => {
     const hit = await select(filters());
     if (!hit.length) return;
+    if (stop) return say('已停止，沒有匯出');
     const rows = hit.map((e) => {
       const v = info(e.data);
       return [e.data.videoId, v.title, v.channel, v.seconds, v.watched, runs(e.data.videoInfo), `https://www.youtube.com/watch?v=${e.data.videoId}`].map(csvCell).join(',');
@@ -289,13 +306,16 @@
     // 先檢查每批筆數與間隔，免得載入整份清單後才發現填錯
     const { size, gapMs } = runSettings({ size: val('size'), gap: val('gap') });
     const hit = await select(filters());
-    if (!hit.length || stop) return;
+    if (stop) return say('已停止，沒有刪除任何影片。');
+    if (!hit.length) return;
     const dry = $('dry').checked;
     if (!dry && $('ask').checked && !confirm(`確定要從清單永久移除 ${hit.length} 部影片？此動作無法復原。`)) return;
     // 清單 ID 在開始時固定：中途換到別的清單（YouTube 是 SPA）時，不能拿新網址的 ID 送出這份清單的 setVideoId
-    const pid = listId();
+    const pid = runList;
     let done = 0, delay = gapMs;
     for (let i = 0; i < hit.length && !stop; ) {
+      // 網址可能先換了、導覽事件還沒到：每批送出前再確認一次還在原本的清單
+      if (!dry && leftRun()) { halt(); break; }
       const chunk = hit.slice(i, i + size);
       if (dry) {
         done += chunk.length;
@@ -314,6 +334,9 @@
         i += chunk.length;
         delay = gapMs;
         say(`已移除 ${done} / ${hit.length}`);
+      } else if (res.http === 401 || res.http === 403) {
+        // 沒有權限（不是自己的清單或登出了），重試也不會成功
+        throw new Error(`沒有權限修改這份清單（HTTP ${res.http}）。已移除 ${done} 部。`);
       } else {
         // 退避後重試同一批，太久就放棄
         const next = backoff(delay);
@@ -347,7 +370,7 @@
   const sync = () => {
     knownSort = null;
     // 執行中離開這份清單就停下（這一批送完就停）；同一份清單內換排序不算
-    if (busy && listId() !== runList) halt();
+    if (busy && leftRun()) halt();
     if (location.pathname === '/playlist') document.body.append(host);
     else host.remove();
   };

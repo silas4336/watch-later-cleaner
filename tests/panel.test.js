@@ -37,12 +37,12 @@ const video = (i) => ({
 });
 
 // 開一個新的「頁面」：n 部影片、指定每次 edit_playlist 的回應、可選的載入下一頁元件
-function boot({ n = 5, statuses = [], continuation = false, onEdit = () => {} } = {}) {
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2 } = {}) {
   const sent = [];
   const listeners = {};
   const rows = Array.from({ length: n }, (_, i) => Object.assign(new El('ytd-playlist-video-renderer'), { data: video(i), isConnected: true }));
   const body = new El('body');
-  const sort = { data: { subMenuItems: [{ title: '手動' }, { title: '新增(新)' }, { title: '新增(舊)', selected: true, serviceEndpoint: {} }] } };
+  const sort = { data: { subMenuItems: ['手動', '新增(新)', '新增(舊)'].map((title, i) => ({ title, selected: i === sortIdx, serviceEndpoint: {} })) } };
   const page = {
     location: { search: '?list=WL', pathname: '/playlist', reloaded: 0, reload() { this.reloaded++; } },
   };
@@ -77,7 +77,7 @@ function boot({ n = 5, statuses = [], continuation = false, onEdit = () => {} } 
     setTimeout: (fn, ms) => setTimeout(fn, ms >= 10000 ? 5 : ms),
     clearTimeout,
     MutationObserver: class { observe() {} disconnect() {} },
-    fetch: async () => ({ status: 200, clone: () => ({ json: async () => ({ status: statuses.shift() ?? 'STATUS_SUCCEEDED' }) }) }),
+    fetch: async () => ({ status: https.shift() ?? 200, clone: () => ({ json: async () => ({ status: statuses.shift() ?? 'STATUS_SUCCEEDED' }) }) }),
   });
   ctx.window = ctx;
   vm.runInContext(src, ctx);
@@ -199,4 +199,87 @@ test('數字欄位填錯時不載入也不刪除', async () => {
   await p.$('del').onclick();
   assert.equal(p.status(), '錯誤：「每批刪幾部」要填 0 以上的整數，或留白');
   assert.equal(p.sent.length, 0);
+});
+
+// ---- 第二輪複查：停止、切走、排序、權限與空清單的邊界
+test('換排序逾時（清單沒換掉）：不能照舊順序當成「最舊在前」去刪', async () => {
+  const p = boot({ sortIdx: 0 });
+  p.set({ oldest: '2', gap: '0', dry: false, ask: false });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 0);
+  assert.match(p.status(), /^錯誤：.*排序/);
+  // 下一次仍要重新切換排序，不能以為已經是最舊在前
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 0);
+});
+
+test('載入途中按停止：不刪除，並說明已停止', async () => {
+  const p = boot({ continuation: true });
+  p.set({ watch: 'unseen', gap: '0', dry: false, ask: false });
+  const pr = p.$('del').onclick();
+  p.$('stop').onclick();
+  await pr;
+  assert.equal(p.sent.length, 0);
+  assert.equal(p.status(), '已停止，沒有刪除任何影片。');
+});
+
+test('預覽途中按停止：結果註明沒有載入完整', async () => {
+  const p = boot({ continuation: true });
+  p.set({ watch: 'unseen' });
+  const pr = p.$('prev').onclick();
+  p.$('stop').onclick();
+  await pr;
+  assert.match(p.status(), /注意：清單沒有載入完整/);
+});
+
+test('刪除途中點進清單裡的影片（/watch?list=WL）：視為離開清單，停下', async () => {
+  const p = boot({ onEdit: (ep, page, k) => { if (k === 1) p.navigate('?v=v9&list=WL', '/watch'); } });
+  p.set({ oldest: '4', size: '2', gap: '0', dry: false, ask: false });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 1);
+  assert.equal(p.page.location.reloaded, 0);
+  assert.match(p.status(), /^已停止，移除 2 部。（已離開原本的清單/);
+});
+
+test('網址已換成別的清單但導覽事件還沒到：下一批不送出', async () => {
+  const p = boot({ onEdit: (ep, page, k) => { if (k === 1) page.location.search = '?list=OTHER'; } });
+  p.set({ oldest: '4', size: '2', gap: '0', dry: false, ask: false });
+  await p.$('del').onclick();
+  assert.deepEqual(p.sent.map((e) => e.playlistId), ['WL']);
+  assert.equal(p.page.location.reloaded, 0);
+});
+
+test('沒有權限（HTTP 403）：不退避重試，直接報錯', async () => {
+  const p = boot({ https: [403], statuses: ['STATUS_FAILED'] });
+  p.set({ oldest: '1', gap: '0', dry: false, ask: false });
+  const t0 = Date.now();
+  await p.$('del').onclick();
+  assert.ok(Date.now() - t0 < 2000);
+  assert.equal(p.sent.length, 1);
+  assert.match(p.status(), /^錯誤：.*權限/);
+});
+
+test('沒在執行時按停止：不顯示「停止中」', () => {
+  const p = boot();
+  p.$('stop').onclick();
+  assert.equal(p.status(), '目前沒有進行中的動作');
+});
+
+test('刪除進行中再按刪除或預覽：不重入，只送出原本的批次', async () => {
+  let again;
+  const p = boot({ onEdit: (ep, page, k) => { if (k === 1) again = Promise.all([p.$('del').onclick(), p.$('prev').onclick()]); } });
+  p.set({ oldest: '4', size: '2', gap: '0', dry: false, ask: false });
+  await p.$('del').onclick();
+  await again;
+  assert.deepEqual(p.sent.flatMap((e) => e.actions.map((a) => a.setVideoId)), ['s0', 's1', 's2', 's3']);
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 4 部。');
+});
+
+test('空清單：符合 0 部，不送出也不重新整理', async () => {
+  const p = boot({ n: 0 });
+  p.set({ oldest: '3', gap: '0', dry: false, ask: false });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 0);
+  assert.equal(p.page.location.reloaded, 0);
+  assert.match(p.status(), /符合 0 部/);
 });
