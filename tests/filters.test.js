@@ -199,3 +199,18 @@ test('R3：認不得的語系（韓文）發布時間是 null，「發布超過 
   assert.equal(v.ageDays, null);
   assert.equal(matches(v, 0, 1, F({ age: 1 })), false);
 });
+
+test('排除關鍵字：標題夾零寬字元、軟連字號、異體選擇符或連續空白時仍要保護到', () => {
+  const nokw = (kw, title) => matches(info(video({ title })), 0, 1, parseFilters({ nokw: kw, oldest: '1' }));
+  for (const [kw, title] of [
+    ['貓咪', '貓\u200b咪日常'],
+    ['tutorial', 'Tu\u00adtorial 1'],
+    ['教學', '\u2068教\u2060學\u2069'],
+    ['❤\ufe0f', '我 ❤ 你'],
+    ['foo bar', 'foo \u00a0bar'],
+    ['貓\u200b咪', '貓咪'],
+  ]) assert.equal(nokw(kw, title), false, JSON.stringify(title));
+  assert.equal(nokw('貓咪', '狗狗'), true);
+  // 只有看不見的字元等於留白
+  assert.deepEqual(plain(parseFilters({ kw: '\u200b,\u2060' }).kw), []);
+});

@@ -28,41 +28,57 @@ class El {
   }
   remove() { this.removed = true; }
   click() { this.clicked = true; }
+  // 只支援「在不在隱藏的舊頁面裡」這一種查詢
+  closest(sel) {
+    assert.equal(sel, 'ytd-page-manager > [hidden]');
+    return this.inHiddenPage ? this : null;
+  }
 }
 
-const video = (i) => ({
+const video = (i, playlistId) => ({
+  ...(playlistId && { navigationEndpoint: { watchEndpoint: { videoId: `v${i}`, playlistId } } }),
   videoId: `v${i}`, setVideoId: `s${i}`,
   title: { simpleText: `title ${i}` }, shortBylineText: { runs: [{ text: 'ch' }] },
   lengthSeconds: '60', videoInfo: { runs: [{ text: '1 年前' }] }, thumbnailOverlays: [],
 });
 
+const makeRow = (data, inHiddenPage = false) => Object.assign(new El('ytd-playlist-video-renderer'), { data, isConnected: true, inHiddenPage });
+
 // 開一個新的「頁面」：n 部影片、指定每次 edit_playlist 的回應、可選的載入下一頁元件
-function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2 } = {}) {
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, onSort = () => {}, onLoad = () => {}, noReply = [], hasApp = true } = {}) {
+  // onSort／onLoad：模擬 YouTube 換排序、載入下一頁時怎麼改 rows；noReply：第幾次 edit_playlist 沒有回應
   const sent = [];
   const listeners = {};
-  const rows = Array.from({ length: n }, (_, i) => Object.assign(new El('ytd-playlist-video-renderer'), { data: video(i), isConnected: true }));
+  const rows = Array.from({ length: n }, (_, i) => makeRow(video(i)));
   const body = new El('body');
-  const sort = { data: { subMenuItems: ['手動', '新增(新)', '新增(舊)'].map((title, i) => ({ title, selected: i === sortIdx, serviceEndpoint: {} })) } };
+  const sort = { data: { subMenuItems: ['手動', '新增(新)', '新增(舊)'].map((title, i) => ({ title, selected: i === sortIdx, serviceEndpoint: { sortTo: i } })) }, closest: () => null };
+  const next = { data: { continuationEndpoint: { loadMore: true } }, closest: () => null };
   const page = {
     location: { search: '?list=WL', pathname: '/playlist', reloaded: 0, reload() { this.reloaded++; } },
   };
   const app = {
     resolveCommand(cmd) {
-      if (!cmd.playlistEditEndpoint) return; // 載入下一頁：故意什麼都不載入，模擬逾時
+      // 換排序與載入下一頁預設什麼都不做，模擬逾時
+      if (cmd.loadMore) return onLoad(rows, page);
+      if (!cmd.playlistEditEndpoint) return onSort(rows, page);
       sent.push(cmd.playlistEditEndpoint);
       onEdit(cmd.playlistEditEndpoint, page, sent.length);
+      if (noReply.includes(sent.length)) return;
       ctx.fetch({ url: 'https://www.youtube.com/youtubei/v1/browse/edit_playlist' });
     },
   };
   const document = {
     body,
     querySelector(sel) {
-      if (sel === 'ytd-app') return app;
-      if (sel === 'yt-sort-filter-sub-menu-renderer') return sort;
-      if (sel === 'ytd-continuation-item-renderer') return continuation ? { data: { continuationEndpoint: {} } } : null;
-      return null;
+      if (sel === 'ytd-app') return hasApp ? app : null;
+      return this.querySelectorAll(sel)[0] ?? null;
     },
-    querySelectorAll(sel) { return sel === 'ytd-playlist-video-renderer' ? rows.filter((r) => !r.removed) : []; },
+    querySelectorAll(sel) {
+      if (sel === 'ytd-playlist-video-renderer') return rows.filter((r) => !r.removed);
+      if (sel === 'yt-sort-filter-sub-menu-renderer') return [sort];
+      if (sel === 'ytd-continuation-item-renderer') return continuation ? [next] : [];
+      return [];
+    },
     createElement: (tag) => new El(tag),
     addEventListener(type, fn) { (listeners[type] ??= []).push(fn); },
   };
@@ -282,4 +298,184 @@ test('空清單：符合 0 部，不送出也不重新整理', async () => {
   assert.equal(p.sent.length, 0);
   assert.equal(p.page.location.reloaded, 0);
   assert.match(p.status(), /符合 0 部/);
+});
+
+// ---- 第四輪複查：會刪到別部影片的情境
+const ids = (p) => p.sent.flatMap((e) => e.actions.map((a) => a.setVideoId));
+// 整份清單換掉（換排序時 YouTube 的行為）
+const refill = (rows, order) => rows.splice(0, rows.length, ...order.map((i) => makeRow(video(i))));
+const REAL = { gap: '0', dry: false, ask: false };
+
+test('刪除途中清單元件被重用成別的影片：仍只刪確認時選中的那些', async () => {
+  const p = boot({ onEdit: (ep, page, k) => { if (k === 1) p.rows.forEach((r, i) => { r.data = video(100 + i); }); } });
+  p.set({ ...REAL, oldest: '4', size: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1', 's2', 's3']);
+});
+
+test('載入途中使用者把排序換成最新在前：不刪', async () => {
+  const p = boot({ continuation: true, onLoad: (rows) => refill(rows, [9, 8, 7, 6, 5, 4, 3, 2, 1, 0]) });
+  p.set({ ...REAL, oldest: '8' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：清單順序/);
+});
+
+test('上次切成最舊在前之後，使用者又換成最新在前（沒有導覽事件）：重新切換排序才刪', async () => {
+  let sorts = 0;
+  const p = boot({ sortIdx: 1, onSort: (rows) => { sorts++; refill(rows, [0, 1, 2, 3, 4]); } });
+  refill(p.rows, [4, 3, 2, 1, 0]);
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('prev').onclick();
+  await p.$('prev').onclick();
+  assert.equal(sorts, 1, '順序沒變就不必再切');
+  refill(p.rows, [4, 3, 2, 1, 0]);
+  await p.$('del').onclick();
+  assert.equal(sorts, 2);
+  assert.deepEqual(ids(p), ['s0', 's1']);
+});
+
+test('換排序時元件沿用、只換內容：也認得出清單已經換了', async () => {
+  const p = boot({ sortIdx: 1, onSort: (rows) => rows.forEach((r, i) => { r.data = video(i); }) });
+  p.rows.forEach((r, i) => { r.data = video(4 - i); });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1']);
+});
+
+test('換排序途中舊清單先清空：等新清單出現才算換好', async () => {
+  const p = boot({ sortIdx: 1, onSort: (rows) => {
+    rows.forEach((r) => { r.isConnected = false; });
+    rows.length = 0;
+    setTimeout(() => refill(rows, [0, 1, 2, 3, 4]), 1);
+  } });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1']);
+});
+
+test('影片還沒顯示就按刪除，之後才以最新在前載入：不刪', async () => {
+  const p = boot({ n: 0, sortIdx: 1, continuation: true, onLoad: (rows) => refill(rows, [4, 3, 2, 1, 0]) });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：清單順序/);
+});
+
+test('隱藏的舊頁面裡還留著別份清單的影片：不列入計算', async () => {
+  const p = boot();
+  for (let i = 0; i < 5; i++) p.rows.push(makeRow(video(50 + i), true));
+  p.set({ ...REAL, keep: '5' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), [], '這份清單只有 5 部，保留最新 5 部就不該刪任何一部');
+  p.rows.unshift(makeRow(video(90), true));
+  p.set({ keep: '', oldest: '1' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0']);
+});
+
+test('網址已換到新清單、畫面還是舊清單的影片：不拿舊影片的 ID 去刪新清單', async () => {
+  const p = boot();
+  p.rows.forEach((r, i) => { r.data = video(i, 'OLD'); });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：.*別份清單/);
+  p.rows.forEach((r, i) => { r.data = video(i, 'WL'); });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1']);
+});
+
+test('以模擬開始，載入途中取消勾選模擬：這次仍是模擬', async () => {
+  const p = boot({ continuation: true, onLoad: () => p.set({ dry: false, ask: false }) });
+  p.set({ gap: '0', watch: 'unseen' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.equal(p.status(), '完成，模擬 5 部。');
+});
+
+test('以「刪除前確認」開始，載入途中取消勾選：這次仍要確認', async () => {
+  const p = boot({ continuation: true, onLoad: () => p.set({ ask: false }) });
+  let asked = 0;
+  p.ctx.confirm = () => { asked++; return false; };
+  p.set({ gap: '0', watch: 'unseen', dry: false });
+  await p.$('del').onclick();
+  assert.equal(asked, 1);
+  assert.deepEqual(ids(p), []);
+});
+
+test('先後在兩份清單刪到一半離開：回到任何一份都要先重新整理', async () => {
+  const p = boot({ onEdit: (ep) => p.navigate(ep.playlistId === 'WL' ? '?list=B' : '?list=WL') });
+  p.set({ ...REAL, oldest: '4', size: '2' });
+  await p.$('del').onclick();
+  await p.$('del').onclick();
+  assert.deepEqual(p.sent.map((e) => e.playlistId), ['WL', 'B']);
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 2);
+  assert.equal(p.status(), '錯誤：清單剛被修改過，請先重新整理頁面再操作');
+});
+
+test('送出後沒有回應就按停止：伺服器可能已經刪了，要重新整理才能再選', async () => {
+  const p = boot({ noReply: [1], onEdit: () => setTimeout(() => p.$('stop').onclick(), 50) });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 1);
+  assert.equal(p.page.location.reloaded, 1);
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 1);
+});
+
+test('最舊的那一部還沒有資料：佔一個名額，不往後多刪一部', async () => {
+  const p = boot();
+  p.rows[0].data = undefined;
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s1']);
+});
+
+test('保留最新 N 部：沒有資料的元件不算在保留的名額裡', async () => {
+  const p = boot();
+  p.rows[4].data = undefined;
+  p.set({ ...REAL, keep: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1']);
+});
+
+test('超長清單 5000 部：每一部只送一次、保留的最新 100 部不會送出；停止後不再送', async () => {
+  const p = boot({ n: 5000 });
+  p.set({ ...REAL, keep: '100', size: '200' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), Array.from({ length: 4900 }, (_, i) => `s${i}`));
+  const q = boot({ n: 5000, onEdit: (ep, page, k) => { if (k === 3) { q.$('stop').onclick(); q.$('del').onclick(); q.$('stop').onclick(); } } });
+  q.set({ ...REAL, keep: '100', size: '200' });
+  await q.$('del').onclick();
+  assert.equal(q.sent.length, 3);
+  assert.equal(q.ctx.sessionStorage.wlCleanerMsg, '已停止，移除 600 部。');
+});
+
+test('載入途中按停止後再次操作：狀態機恢復正常，不會卡在停止或忙碌狀態', async () => {
+  let stopOnce = true;
+  const p = boot({
+    continuation: true,
+    onLoad: () => { if (stopOnce) { stopOnce = false; p.$('stop').onclick(); } },
+  });
+  p.set({ ...REAL, watch: 'unseen' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 0);
+  assert.equal(p.status(), '已停止，沒有刪除任何影片。');
+  // 再次執行（這次改選最舊 2 部，不需續載）：應正常執行完成
+  p.set({ watch: 'any', oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1']);
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 2 部。');
+});
+
+test('DOM 缺少 ytd-app 元件時回報明確錯誤且釋放忙碌狀態', async () => {
+  const p = boot({ hasApp: false });
+  p.set({ oldest: '2' });
+  await p.$('prev').onclick();
+  assert.equal(p.status(), '錯誤：找不到 YouTube 頁面元件，請重新整理後再試');
+  // 確認 busy 已釋放，再按一次不會卡在「上一個動作還在進行」
+  await p.$('prev').onclick();
+  assert.equal(p.status(), '錯誤：找不到 YouTube 頁面元件，請重新整理後再試');
 });

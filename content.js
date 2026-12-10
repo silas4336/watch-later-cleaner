@@ -6,13 +6,16 @@
   window.__wlCleaner = 1;
 
   const ITEM = 'ytd-playlist-video-renderer';
-  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+  // YouTube 換頁後舊頁面還留在 DOM 裡（外層加 hidden），只看目前這一頁，否則別份清單的影片會混進來一起算
+  const $$ = (s) => [...document.querySelectorAll(s)].filter((e) => !e.closest('ytd-page-manager > [hidden]'));
   const items = () => $$(ITEM).filter((e) => e.data?.videoId);
   const app = () => document.querySelector('ytd-app');
   const listId = () => new URLSearchParams(location.search).get('list');
-  // dirtyList：刪過影片的清單 ID。刪過之後「載入下一頁」仍用刪除前的位置，會跳過影片，必須重新整理才能再選
+  // dirtyLists：刪過（或可能刪過）影片的清單 ID。刪過之後「載入下一頁」仍用刪除前的位置，會跳過影片，必須重新整理才能再選
   // runList：正在執行的清單 ID，導覽後 ID 變了就停
-  let stop = false, busy = false, knownSort = null, dirtyList = null, runList = null;
+  // sortedFirst：我們自己切成「最舊在前」之後，排第一部的 setVideoId
+  let stop = false, busy = false, sortedFirst = null, runList = null;
+  const dirtyLists = new Set();
   // 等待中按「停止」或離開清單要立刻醒來；不用短間隔輪詢，背景分頁的計時器鏈會被 Chrome 節流到一分鐘一次
   // 退避等待、等載入、等換排序都登記在這裡，停止時一起叫醒
   const wakers = new Set();
@@ -61,11 +64,13 @@
 
   // ---- 排序：隱藏的 sort 元件順序固定 0手動 1新增(新) 2新增(舊) 3熱門 4發布(新) 5發布(舊)
   const SORT = ['手動', '新增日期（最新）', '新增日期（最舊）', '最熱門', '發布日期（最新）', '發布日期（最舊）'];
-  const sortItems = () => document.querySelector('yt-sort-filter-sub-menu-renderer')?.data?.subMenuItems ?? [];
-  const text = (e) => e?.textContent.replace(/\s+/g, ' ').trim() || '';
-  // 使用者從下拉選單換排序後隱藏資料不會更新，所以看畫面上的標籤；我們自己用指令換的則以 knownSort 為準（標籤不會更新）
+  const sortItems = () => $$('yt-sort-filter-sub-menu-renderer')[0]?.data?.subMenuItems ?? [];
+  const firstId = () => items()[0]?.data.setVideoId ?? null;
+  const text = (e) => e?.textContent?.replace(/\s+/g, ' ').trim() || '';
+  // 使用者從下拉選單換排序後隱藏資料不會更新，所以看畫面上的標籤；我們自己用指令換的標籤不會更新，
+  // 改看第一部還是不是當時那一部：使用者之後又換了排序，第一部就會不同，不能再當成「最舊在前」
   const sortIdx = () => {
-    if (knownSort !== null) return knownSort;
+    if (sortedFirst !== null && firstId() === sortedFirst) return 2;
     const titles = sortItems().map((s) => s.title);
     const chip = $$('chip-bar-view-model chip-view-model').map(text).find((c) => titles.includes(c));
     return chip ? titles.indexOf(chip) : sortItems().findIndex((s) => s.selected);
@@ -75,18 +80,19 @@
     const ep = sortItems()[2]?.serviceEndpoint;
     if (!ep) throw new Error('找不到排序選項（這個清單不支援排序）');
     say('切換排序為「新增日期（最舊）」…');
-    const first = items()[0];
+    const first = items()[0], id = firstId();
+    if (!first) return; // 空清單，或影片還沒顯示：沒有東西可以確認換好了沒
     app().resolveCommand(ep);
-    // 清單會整個換掉：等原本第一部的元件消失或換了內容
-    const changed = await waitFor(() => !first?.isConnected || items()[0] !== first || items()[0]?.data?.videoId !== first.data.videoId, 30000);
+    // 清單會整個換掉：等第一部換成別的元件或換了內容（中間可能先清空，要等新的出現）
+    const changed = await waitFor(() => items().length > 0 && (items()[0] !== first || firstId() !== id), 30000);
     // 沒等到清單換掉就不能當成「最舊在前」：照舊順序算「最舊 N 部」會選到別的影片
     if (stop) throw new Error('已停止，沒有刪除任何影片');
     if (!changed) throw new Error('切換排序逾時，請重新整理頁面後再試');
-    knownSort = 2;
+    sortedFirst = firstId();
   }
 
   // 回傳是否載入到需要的數量（或整份清單）；逾時或按停止時是 false
-  const more = () => document.querySelector('ytd-continuation-item-renderer')?.data?.continuationEndpoint;
+  const more = () => $$('ytd-continuation-item-renderer')[0]?.data?.continuationEndpoint;
   async function load(say, need = Infinity) {
     while (!stop && items().length < need) {
       const c = more();
@@ -127,7 +133,8 @@
   });
 
   // 關鍵字比對前統一成 NFKC＋小寫：全形英數「ＡＢＣ」、全形空白、半形片假名都能對到一般寫法
-  const fold = (s) => String(s ?? '').normalize('NFKC').toLowerCase();
+  // 標題裡看不見的字元（零寬空白、軟連字號等）去掉、連續空白併成一個，否則「排除（保留）含」會漏掉該保留的影片
+  const fold = (s) => String(s ?? '').normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/g, ' ').toLowerCase();
   const WATCH = { any: (w) => true, seen: (w) => w > 0, done: (w) => w >= 90, unseen: (w) => w === 0 };
   // i 是在「最舊在前」排序下的位置，n 是總數；全部條件 AND
   const matches = (v, i, n, f) => {
@@ -256,17 +263,28 @@
       say('請至少設定一個條件');
       return [];
     }
-    if (dirtyList !== null && dirtyList === listId()) throw new Error('清單剛被修改過，請先重新整理頁面再操作');
+    if (dirtyLists.has(listId())) throw new Error('清單剛被修改過，請先重新整理頁面再操作');
+    if (!app()?.resolveCommand) throw new Error('找不到 YouTube 頁面元件，請重新整理後再試');
     if (!sortItems().length) throw new Error('這頁不是可編輯的播放清單');
     await sortOldestFirst(say);
+    const oldestId = firstId();
     // 只限「刪除最舊 N 部」時，最上面 N 部就夠了，不必載入整份清單
     const onlyOldest = f.oldest && !f.keep;
     const complete = await load(say, onlyOldest ? f.oldest : Infinity);
     // 載入途中切走：畫面上已經是別的清單的影片，不能拿來算
     if (leftRun()) throw new Error('已離開原本的清單，沒有刪除任何影片');
-    const all = items();
+    const nodes = $$(ITEM);
+    const all = nodes.filter((e) => e.data?.videoId);
     if (all.some((e) => !e.data.setVideoId)) throw new Error('這個帳號的清單版面沒有 setVideoId，無法批次移除');
-    const hit = all.filter((e, i) => matches(info(e.data), i, all.length, f));
+    // 換頁時網址先變、影片後換。setVideoId 在不同清單之間會重複，拿舊清單的 ID 去刪新清單可能刪到別的影片
+    if (all.some((e) => (e.data.navigationEndpoint?.watchEndpoint?.playlistId ?? runList) !== runList)) {
+      throw new Error('畫面上還是別份清單的影片，請等頁面載入完或重新整理後再試');
+    }
+    // 載入要好幾分鐘，途中使用者可能換排序；第一部變了就不能再當成「最舊在前」
+    if (firstId() !== oldestId) throw new Error('清單順序在載入途中變了，沒有刪除任何影片，請再試一次');
+    // 還沒有資料的元件：算「最舊 N 部」時佔名額，算「保留最新 N 部」時不佔，兩邊都寧可少刪
+    let newer = all.length;
+    const hit = nodes.filter((e, i) => e.data?.videoId && matches(info(e.data), i, i + newer--, f));
     all.forEach((e) => { e.style.outline = ''; });
     hit.forEach((e) => { e.style.outline = '3px solid #e74c3c'; });
     // 載入逾時或中途停止時，結果只含已載入的部分，要講清楚，免得以為整份清單都檢查過了
@@ -308,11 +326,15 @@
   $('del').onclick = run(async () => {
     // 先檢查每批筆數與間隔，免得載入整份清單後才發現填錯
     const { size, gapMs } = runSettings({ size: val('size'), gap: val('gap') });
+    // 載入途中改了「模擬」或「確認」：以比較安全的那個為準，按下時是模擬就不會變成真的刪
+    const dry0 = $('dry').checked, ask0 = $('ask').checked;
     const hit = await select(filters());
     if (stop) return say('已停止，沒有刪除任何影片。');
     if (!hit.length) return;
-    const dry = $('dry').checked;
-    if (!dry && $('ask').checked && !confirm(`確定要從清單永久移除 ${hit.length} 部影片？此動作無法復原。`)) return;
+    // 現在就記下 ID：YouTube 會重用清單元件，刪除途中換排序的話，同一個元件的 data 會變成別部影片
+    const ids = hit.map((e) => e.data.setVideoId);
+    const dry = dry0 || $('dry').checked;
+    if (!dry && (ask0 || $('ask').checked) && !confirm(`確定要從清單永久移除 ${hit.length} 部影片？此動作無法復原。`)) return;
     // 清單 ID 在開始時固定：中途換到別的清單（YouTube 是 SPA）時，不能拿新網址的 ID 送出這份清單的 setVideoId
     const pid = runList;
     let done = 0, delay = gapMs;
@@ -328,10 +350,12 @@
       }
       const res = await edit({
         playlistId: pid,
-        actions: chunk.map((e) => ({ setVideoId: e.data.setVideoId, action: 'ACTION_REMOVE_VIDEO' })),
+        actions: ids.slice(i, i + size).map((setVideoId) => ({ setVideoId, action: 'ACTION_REMOVE_VIDEO' })),
       });
+      // 沒有收到結果（逾時、回應不是 JSON）時伺服器可能已經刪了，一樣要重新整理才能再選
+      if (!res.status) dirtyLists.add(pid);
       if (res.status === 'STATUS_SUCCEEDED') {
-        dirtyList = pid;
+        dirtyLists.add(pid);
         chunk.forEach((e) => e.remove());
         done += chunk.length;
         i += chunk.length;
@@ -350,7 +374,7 @@
       if (i < hit.length && !stop) await pause(delay);
     }
     const msg = `${stop ? '已停止' : '完成'}，${dry ? '模擬' : '移除'} ${done} 部。`;
-    if (dirtyList !== pid) return say(msg);
+    if (!dirtyLists.has(pid)) return say(msg);
     // 已經離開這份清單：不重新整理使用者現在看的頁面
     if (listId() !== pid || location.pathname !== '/playlist') return say(msg + '（已離開原本的清單，回去時請重新整理）');
     // 重新整理讓清單位置與總數歸零重算；結果訊息帶過去顯示
@@ -371,7 +395,7 @@
 
   // ---- 只在播放清單頁顯示（YouTube 是 SPA，要聽導覽事件）
   const sync = () => {
-    knownSort = null;
+    sortedFirst = null;
     // 執行中離開這份清單就停下（這一批送完就停）；同一份清單內換排序不算
     if (busy && leftRun()) halt();
     if (location.pathname === '/playlist') document.body.append(host);
