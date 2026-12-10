@@ -176,3 +176,26 @@ test('多個條件同時成立才選中（AND）', () => {
   assert.equal(matches(v, 0, 5, F({ watch: 'done', age: 365, longer: 90, kw: ['talk'] })), false);
   assert.equal(matches(v, 4, 5, F({ watch: 'done', keep: 1 })), false);
 });
+
+test('R3：關鍵字全半形、大小寫、全形空白與頓號分隔都能對到', () => {
+  const f = parseFilters({ watch: 'any', kw: '　ＡＢＣ、ｍｖ　，Live ', nokw: '' });
+  assert.deepEqual(plain(f.kw), ['abc', 'mv', 'live']);
+  assert.equal(matches(info(video({ title: 'abc 新曲' })), 0, 1, F({ kw: f.kw })), true);
+  assert.equal(matches(info(video({ title: 'ＡＢＣ　ＭＶ' })), 0, 1, F({ kw: ['abc'] })), true);
+  assert.equal(matches(info(video({ title: 'ｶﾀｶﾅ 動画' })), 0, 1, F({ kw: parseFilters({ watch: 'any', kw: 'カタカナ' }).kw })), true);
+});
+
+test('R3：排除關鍵字也做全半形正規化；正則特殊字元當一般文字', () => {
+  const nokw = parseFilters({ watch: 'any', nokw: 'ＬＩＶＥ' }).nokw;
+  assert.equal(matches(info(video({ title: 'Live 直播' })), 0, 1, F({ nokw })), false);
+  const kw = parseFilters({ watch: 'any', kw: 'c++, (a|b), .*' }).kw;
+  assert.deepEqual(plain(kw), ['c++', '(a|b)', '.*']);
+  assert.equal(matches(info(video({ title: 'Learn C++ fast' })), 0, 1, F({ kw })), true);
+  assert.equal(matches(info(video({ title: 'nothing here' })), 0, 1, F({ kw })), false);
+});
+
+test('R3：認不得的語系（韓文）發布時間是 null，「發布超過 N 天」不會誤選', () => {
+  const v = info(video({ age: '조회수 1천회 • 3년 전' }));
+  assert.equal(v.ageDays, null);
+  assert.equal(matches(v, 0, 1, F({ age: 1 })), false);
+});

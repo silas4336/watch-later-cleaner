@@ -126,13 +126,15 @@
     playable: d.isPlayable !== false,
   });
 
+  // 關鍵字比對前統一成 NFKC＋小寫：全形英數「ＡＢＣ」、全形空白、半形片假名都能對到一般寫法
+  const fold = (s) => String(s ?? '').normalize('NFKC').toLowerCase();
   const WATCH = { any: (w) => true, seen: (w) => w > 0, done: (w) => w >= 90, unseen: (w) => w === 0 };
   // i 是在「最舊在前」排序下的位置，n 是總數；全部條件 AND
   const matches = (v, i, n, f) => {
     if (f.oldest && i >= f.oldest) return false;
     if (f.keep && n - 1 - i < f.keep) return false;
     if (!WATCH[f.watch](v.watched)) return false;
-    const hay = (v.title + ' ' + v.channel).toLowerCase();
+    const hay = fold(v.title + ' ' + v.channel);
     if (f.kw.length && !f.kw.some((k) => hay.includes(k))) return false;
     if (f.nokw.length && f.nokw.some((k) => hay.includes(k))) return false;
     if (f.age && !(v.ageDays > f.age)) return false;
@@ -154,7 +156,8 @@
     }
     return n;
   };
-  const keywords = (raw) => String(raw ?? '').split(/[,，]/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+  // 先 NFKC 再切：全形逗號「，」與頓號「、」也當分隔
+  const keywords = (raw) => fold(raw).split(/[,、]/).map((s) => s.trim()).filter(Boolean);
   const parseFilters = (v) => {
     const watch = String(v.watch ?? 'any');
     if (!Object.hasOwn(WATCH, watch)) throw new Error('「觀看狀態」的選項不正確');
