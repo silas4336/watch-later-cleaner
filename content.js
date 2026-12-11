@@ -25,19 +25,33 @@
 
   // ---- edit_playlist 回應：resolveCommand 不回傳結果，只好從 fetch 讀回應確認 STATUS_SUCCEEDED
   const waiters = [];
+  // 回應依送出順序交給等待中的批次。限制：某批逾時後回應才晚到，可能被下一批拿去，
+  // 那時「已移除幾部」可能算錯，但送出去的永遠只有選中的影片，刪完重新整理的總數才是準的
+  const deliver = (res) => waiters.shift()?.(res);
   const origFetch = window.fetch;
   window.fetch = async function (...a) {
-    const r = await origFetch.apply(this, a);
-    if (waiters.length && String(a[0]?.url ?? a[0]).includes('/youtubei/v1/browse/edit_playlist')) {
-      const w = waiters.shift();
-      r.clone().json().then((j) => w({ http: r.status, status: j.status }), () => w({ http: r.status }));
+    const isEdit = String(a[0]?.url ?? a[0]).includes('/youtubei/v1/browse/edit_playlist');
+    let r;
+    try {
+      r = await origFetch.apply(this, a);
+    } catch (err) {
+      // 網路錯誤：立刻當成這批失敗去重試，不必乾等 60 秒逾時
+      if (isEdit && waiters.length) deliver({ error: String(err?.message ?? err) });
+      throw err;
+    }
+    if (isEdit && waiters.length) {
+      r.clone().json().then((j) => deliver({ http: r.status, status: j.status }), () => deliver({ http: r.status }));
     }
     return r;
   };
   const edit = (playlistEditEndpoint) => new Promise((resolve) => {
     const w = (res) => { clearTimeout(t); resolve(res); };
     // 逾時要把自己從佇列拿掉，否則下一批的回應會被這個過期的 waiter 吃掉，之後每批都錯位逾時
-    const t = setTimeout(() => { const k = waiters.indexOf(w); if (k >= 0) waiters.splice(k, 1); resolve({ timeout: true }); }, 60000);
+    const t = setTimeout(() => {
+      const k = waiters.indexOf(w);
+      if (k >= 0) waiters.splice(k, 1);
+      resolve({ timeout: true });
+    }, 60000);
     waiters.push(w);
     app().resolveCommand({
       commandMetadata: { webCommandMetadata: { sendPost: true, apiUrl: '/youtubei/v1/browse/edit_playlist' } },
@@ -178,6 +192,9 @@
   const check = (label, id, checked) => row(label, h('input', { id, type: 'checkbox', checked }));
   const dropdown = (label, id, opts) => row(label, h('select', { id }, ...opts.map(([value, t]) => h('option', { value, textContent: t }))));
 
+  // 面板收合狀態記在 YouTube 網域的 localStorage（瀏覽器封鎖儲存時就照預設展開）
+  const OPEN_KEY = 'wlCleaner.panelOpen';
+  const panelOpen = () => { try { return localStorage.getItem(OPEN_KEY) !== '0'; } catch { return true; } };
   const host = h('div');
   const root = host.attachShadow({ mode: 'open' });
   root.append(
@@ -195,7 +212,7 @@
       button.d { background: #c0392b } button[aria-disabled=true] { opacity: .5; cursor: not-allowed }
       :focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px }
       small { color: #aaa } #st { margin-top: 6px; white-space: pre-wrap }` }),
-    h('details', { className: 'p', open: true, lang: 'zh-Hant' },
+    h('details', { className: 'p', open: panelOpen(), lang: 'zh-Hant' },
       h('summary', { textContent: '稍後觀看清理' }),
       h('h4', { textContent: '依加入順序' }),
       num('刪除最舊 N 部', 'oldest'),
@@ -208,7 +225,7 @@
       txt('標題／頻道含', 'kw'),
       txt('排除（保留）含', 'nokw'),
       check('只選無法播放的影片', 'unplayable', false),
-      h('small', { textContent: '條件同時成立才會被選中；沒設任何條件不會選影片。' }),
+      h('small', { textContent: '條件同時成立才會被選中；沒設任何條件、或只填「排除（保留）含」，都不會選影片。' }),
       h('h4', { textContent: '執行' }),
       num('每批刪幾部', 'size', '100'),
       num('每批間隔（秒）', 'gap', '3'),
@@ -220,6 +237,9 @@
       h('button', { id: 'stop', textContent: '停止' }),
       h('div', { id: 'st', role: 'status', ariaLive: 'polite' })));
   const $ = (id) => root.getElementById(id);
+  root.querySelector('details').addEventListener('toggle', (e) => {
+    try { localStorage.setItem(OPEN_KEY, e.target.open ? '1' : '0'); } catch (err) { console.warn('[WL cleaner] 無法記住面板收合狀態', err); }
+  });
   const say = (s) => ($('st').textContent = s);
   const FIELDS = ['oldest', 'keep', 'watch', 'age', 'shorter', 'longer', 'kw', 'nokw', 'size', 'gap'];
   const ACTIONS = ['prev', 'csv', 'del'];
@@ -261,8 +281,10 @@
   });
 
   async function select(f) {
-    if (!(f.oldest || f.keep || f.watch !== 'any' || f.age || f.shorter || f.longer || f.kw.length || f.nokw.length || f.unplayable)) {
-      say('請至少設定一個條件');
+    // 「排除（保留）含」只會把影片留下；只填它的話等於選中整份清單，第一次用的人很容易誤刪，所以要再搭一個選中的條件
+    const selecting = f.oldest || f.keep || f.watch !== 'any' || f.age || f.shorter || f.longer || f.kw.length || f.unplayable;
+    if (!selecting) {
+      say(f.nokw.length ? '「排除（保留）含」只會把影片留下，請再設至少一個選中的條件' : '請至少設定一個條件');
       return [];
     }
     if (dirty && dirty === listId()) throw new Error('清單剛被修改過，請先重新整理頁面再操作');

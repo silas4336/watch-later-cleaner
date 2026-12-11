@@ -64,6 +64,7 @@ class El {
     this.shadowRoot = new El('#shadow-root');
     this.shadowRoot.host = this;
     this.shadowRoot.getElementById = (id) => find(this.shadowRoot, (e) => e.id === id);
+    this.shadowRoot.querySelector = (tag) => find(this.shadowRoot, (e) => e.tagName === tag.toUpperCase());
     return this.shadowRoot;
   }
   matches(sel) {
@@ -98,6 +99,8 @@ function setup({
   onContinuation = null,
   continuation = false,
   responses = [],
+  saved = {},
+  storageBlocked = false,
 } = {}) {
   const doc = { activeElement: null, downloads: [], listeners: {} };
   const make = (tag) => Object.assign(new El(tag), { doc });
@@ -121,7 +124,8 @@ function setup({
       state.commands.push(cmd);
       if (cmd.playlistEditEndpoint) {
         state.edits.push(cmd.playlistEditEndpoint);
-        ctx.window.fetch({ url: 'https://www.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false' });
+        // YouTube 的網路層自己處理失敗，這裡同樣吞掉，不讓測試出現未處理的 rejection
+        ctx.window.fetch({ url: 'https://www.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false' }).catch(() => {});
       } else if (cmd.sortBy === 2) {
         // 換成最舊在前：整份清單換成新的元件
         state.setVideos([...videos].reverse());
@@ -141,9 +145,13 @@ function setup({
   doc.querySelectorAll = query;
   doc.querySelector = (sel) => query(sel)[0] ?? null;
 
+  // responses 每項是狀態字串，或 { status, delay（真實毫秒）, reject }
   const baseFetch = async () => {
-    const status = responses.length ? responses.shift() : 'STATUS_SUCCEEDED';
-    return { status: 200, clone: () => ({ json: async () => ({ status }) }) };
+    const r = responses.length ? responses.shift() : 'STATUS_SUCCEEDED';
+    const spec = typeof r === 'string' ? { status: r } : r;
+    if (spec.delay) await new Promise((res) => setTimeout(res, spec.delay));
+    if (spec.reject) throw new TypeError('Failed to fetch');
+    return { status: 200, clone: () => ({ json: async () => ({ status: spec.status }) }) };
   };
   class MutationObserver {
     constructor(cb) { this.cb = cb; }
@@ -154,6 +162,11 @@ function setup({
   const ctx = {
     document: doc,
     location: { search: `?list=${list}`, pathname, reload: () => { state.reloads++; } },
+    localStorage: {
+      data: { ...saved },
+      getItem(k) { if (storageBlocked) throw new Error('blocked'); return this.data[k] ?? null; },
+      setItem(k, v) { if (storageBlocked) throw new Error('blocked'); this.data[k] = String(v); },
+    },
     sessionStorage: Object.assign(Object.create({ removeItem(k) { delete this[k]; } }), stored),
     MutationObserver,
     // 時間縮短 1000 倍：60 秒逾時變 60 毫秒，測試不用真的等
@@ -285,6 +298,37 @@ test('沒設條件：提示至少設一個，不載入也不刪', async () => {
   assert.equal(p.state.edits.length, 0);
 });
 
+test('只填「排除（保留）含」：不選任何影片，提示要再設一個選中的條件', async () => {
+  const p = setup();
+  p.set('nokw', 'music');
+  await p.press('prev');
+  assert.equal(p.status(), '「排除（保留）含」只會把影片留下，請再設至少一個選中的條件');
+  assert.ok(p.state.items.every((i) => !i.style.outline));
+  p.$('dry').checked = false;
+  await p.press('del');
+  assert.equal(p.state.edits.length, 0);
+  assert.equal(p.state.confirms.length, 0);
+  // 搭配其他條件時排除照常生效
+  p.set('watch', 'unseen');
+  p.set('nokw', 'video 1');
+  await p.press('prev');
+  assert.match(p.status(), /符合 4 部/);
+});
+
+test('面板記住收起狀態；儲存被封鎖時照預設展開', () => {
+  const details = (p) => find(p.root, (e) => e.tagName === 'DETAILS');
+  const p = setup();
+  assert.equal(details(p).open, true, '第一次是展開的');
+  details(p).open = false;
+  details(p).dispatch('toggle', { target: details(p) });
+  assert.equal(p.ctx.localStorage.data['wlCleaner.panelOpen'], '0');
+  assert.equal(details(setup({ saved: { 'wlCleaner.panelOpen': '0' } })).open, false, '下次打開仍是收起的');
+  assert.equal(details(setup({ saved: { 'wlCleaner.panelOpen': '1' } })).open, true);
+  const blocked = setup({ storageBlocked: true });
+  assert.equal(details(blocked).open, true);
+  assert.doesNotThrow(() => details(blocked).dispatch('toggle', { target: details(blocked) }));
+});
+
 test('沒在執行時按停止，不會一直顯示「停止中…」', () => {
   const p = setup();
   p.press('stop');
@@ -407,6 +451,18 @@ test('一批失敗：等一下重試同一批，成功後繼續', async () => {
   assert.equal(p.state.edits.length, 2);
   assert.deepEqual(p.state.edits[0].actions, p.state.edits[1].actions);
   assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 2 部。');
+});
+
+test('網路錯誤：不用等逾時，馬上重試同一批', async () => {
+  const p = setup({ responses: [{ reject: true }] });
+  p.set('oldest', '2');
+  p.set('gap', '0');
+  p.$('dry').checked = false;
+  const t0 = Date.now();
+  await p.press('del');
+  assert.equal(p.state.edits.length, 2);
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 2 部。');
+  assert.ok(Date.now() - t0 < 50, '不該等到 60 秒（測試裡縮成 60 毫秒）逾時');
 });
 
 test('刪過之後同一份清單要重新整理才能再選；切到別的清單不受影響', async () => {
