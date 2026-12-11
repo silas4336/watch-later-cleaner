@@ -237,7 +237,7 @@
       txt('標題／頻道含', 'kw'),
       txt('排除（保留）含', 'nokw'),
       check('只選無法播放的影片', 'unplayable', false),
-      h('small', { textContent: '條件同時成立才會被選中；沒設任何條件不會選影片。' }),
+      h('small', { textContent: '條件同時成立才會被選中；沒設任何條件不會選影片，「排除（保留）含」只會保護、不算條件。' }),
       h('h4', { textContent: '執行' }),
       num('每批刪幾部', 'size', '100'),
       num('每批間隔（秒）', 'gap', '3'),
@@ -266,8 +266,9 @@
   });
 
   async function select(f) {
-    if (!(f.oldest || f.keep || f.watch !== 'any' || f.age || f.shorter || f.longer || f.kw.length || f.nokw.length || f.unplayable)) {
-      say('請至少設定一個條件');
+    // 「排除（保留）含」只會讓影片不被刪，不算選取條件：只填它時若照樣選取，等於選中整份清單
+    if (!(f.oldest || f.keep || f.watch !== 'any' || f.age || f.shorter || f.longer || f.kw.length || f.unplayable)) {
+      say(f.nokw.length ? '「排除（保留）含」只會保護影片，請再設定至少一個選取條件' : '請至少設定一個條件');
       return [];
     }
     if (dirtyLists.has(listId())) throw new Error('清單剛被修改過，請先重新整理頁面再操作');
@@ -341,7 +342,7 @@
     // 現在就記下 ID：YouTube 會重用清單元件，刪除途中換排序的話，同一個元件的 data 會變成別部影片
     const ids = hit.map((e) => e.data.setVideoId);
     const dry = dry0 || $('dry').checked;
-    if (!dry && (ask0 || $('ask').checked) && !confirm(`確定要從清單永久移除 ${hit.length} 部影片？此動作無法復原。`)) return;
+    if (!dry && (ask0 || $('ask').checked) && !confirm(`確定要從清單永久移除 ${hit.length} 部影片？此動作無法復原。`)) return say('已取消，沒有刪除任何影片。');
     // 清單 ID 在開始時固定：中途換到別的清單（YouTube 是 SPA）時，不能拿新網址的 ID 送出這份清單的 setVideoId
     const pid = runList;
     let done = 0, delay = gapMs, retry = 0;

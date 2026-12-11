@@ -496,3 +496,34 @@ test('每批間隔超過上限時擋下並指出欄位，不送出', async () =>
   assert.equal(p.sent.length, 0);
   assert.match(p.status(), /「每批間隔（秒）」最多 3600 秒/);
 });
+
+test('只填「排除（保留）含」：它是保護條件不是選取條件，不選任何影片、不送出', async () => {
+  const p = boot();
+  let asked = 0;
+  p.ctx.confirm = () => { asked++; return true; };
+  p.set({ nokw: 'zzz', gap: '0', dry: false, ask: false });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.equal(asked, 0);
+  assert.equal(p.page.location.reloaded, 0);
+  assert.equal(p.status(), '「排除（保留）含」只會保護影片，請再設定至少一個選取條件');
+  await p.$('prev').onclick();
+  assert.ok(p.rows.every((r) => !r.style.outline), '預覽也不框任何影片');
+});
+
+test('「排除（保留）含」搭配選取條件時照常生效', async () => {
+  const p = boot();
+  p.set({ oldest: '3', nokw: 'title 1', gap: '0', dry: false, ask: false });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's2']);
+});
+
+test('刪除確認框按取消：不送出，狀態列說明已取消', async () => {
+  const p = boot();
+  p.ctx.confirm = () => false;
+  p.set({ oldest: '3', gap: '0', dry: false });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.equal(p.page.location.reloaded, 0);
+  assert.equal(p.status(), '已取消，沒有刪除任何影片。');
+});
