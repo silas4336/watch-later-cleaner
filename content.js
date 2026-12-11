@@ -141,9 +141,11 @@
     if (f.oldest && i >= f.oldest) return false;
     if (f.keep && n - 1 - i < f.keep) return false;
     if (!WATCH[f.watch](v.watched)) return false;
-    const hay = fold(v.title + ' ' + v.channel);
-    if (f.kw.length && !f.kw.some((k) => hay.includes(k))) return false;
-    if (f.nokw.length && f.nokw.some((k) => hay.includes(k))) return false;
+    // 標題、頻道分開比對：串成一個字串時「python tips」會跨欄位對到標題「Learn Python」＋頻道「Tips Daily」
+    const hay = [fold(v.title), fold(v.channel)];
+    const has = (k) => hay.some((s) => s.includes(k));
+    if (f.kw.length && !f.kw.some(has)) return false;
+    if (f.nokw.length && f.nokw.some(has)) return false;
     if (f.age && !(v.ageDays > f.age)) return false;
     // 直播、首播等沒有長度（null），不能當成 0 秒而被「長度小於」選中
     if (f.shorter && !(v.seconds != null && v.seconds < f.shorter * 60)) return false;
@@ -180,14 +182,19 @@
       unplayable: v.unplayable === true,
     };
   };
-  // 每批填 0 或留白用預設 100 部，上限 200；間隔留白是 3 秒
-  const runSettings = (v) => ({
-    size: Math.min(number(v.size, '每批刪幾部', true) || 100, 200),
-    gapMs: (String(v.gap ?? '').trim() === '' ? 3 : number(v.gap, '每批間隔（秒）')) * 1000,
-  });
+  // 每批填 0 或留白用預設 100 部，上限 200；間隔留白是 3 秒、上限 1 小時
+  // （沒有上限時，超過 2^31-1 毫秒的 setTimeout 會溢位成立刻觸發，等於 0 秒連發）
+  const MAX_GAP = 3600;
+  const runSettings = (v) => {
+    const gap = String(v.gap ?? '').trim() === '' ? 3 : number(v.gap, '每批間隔（秒）');
+    if (gap > MAX_GAP) throw new Error(`「每批間隔（秒）」最多 ${MAX_GAP} 秒`);
+    return { size: Math.min(number(v.size, '每批刪幾部', true) || 100, 200), gapMs: gap * 1000 };
+  };
   // 匯出 CSV：標題、頻道是上傳者取的，開頭是 = + - @ 的儲存格會被試算表當公式執行，前面補 ' 當成文字
   const csvCell = (s) => `"${String(s ?? '').replace(/^[=+@\t\r-]/, "'$&").replace(/"/g, '""')}"`;
-  // 這批失敗多半是被限速：間隔加倍、至少 5 秒；超過 5 分鐘就放棄（回傳 null）
+  // 這批失敗多半是被限速：重試等待加倍、至少 5 秒；超過 5 分鐘就放棄（回傳 null）
+  // 呼叫端的 retry 與「每批間隔」分開、從 0 起算（5、10…160 秒，共重試 6 次），實際等待取 max(間隔, retry)：
+  // 以前直接拿間隔加倍，間隔設超過 150 秒時第一次失敗就放棄、完全不重試
   const backoff = (delay) => {
     const d = Math.max(delay * 2, 5000);
     return d > 5 * 60 * 1000 ? null : d;
@@ -337,7 +344,7 @@
     if (!dry && (ask0 || $('ask').checked) && !confirm(`確定要從清單永久移除 ${hit.length} 部影片？此動作無法復原。`)) return;
     // 清單 ID 在開始時固定：中途換到別的清單（YouTube 是 SPA）時，不能拿新網址的 ID 送出這份清單的 setVideoId
     const pid = runList;
-    let done = 0, delay = gapMs;
+    let done = 0, delay = gapMs, retry = 0;
     for (let i = 0; i < hit.length && !stop; ) {
       // 網址可能先換了、導覽事件還沒到：每批送出前再確認一次還在原本的清單
       if (!dry && leftRun()) { halt(); break; }
@@ -360,15 +367,17 @@
         done += chunk.length;
         i += chunk.length;
         delay = gapMs;
+        retry = 0;
         say(`已移除 ${done} / ${hit.length}`);
       } else if (res.http === 401 || res.http === 403) {
         // 沒有權限（不是自己的清單或登出了），重試也不會成功
         throw new Error(`沒有權限修改這份清單（HTTP ${res.http}）。已移除 ${done} 部。`);
       } else {
         // 退避後重試同一批，太久就放棄
-        const next = backoff(delay);
+        const next = backoff(retry);
         if (next === null) throw new Error(`連續失敗，已停止。已移除 ${done} 部。最後回應：${JSON.stringify(res)}`);
-        delay = next;
+        retry = next;
+        delay = Math.max(gapMs, retry);
         say(`這批失敗（${JSON.stringify(res)}），${delay / 1000} 秒後重試… 已移除 ${done} / ${hit.length}`);
       }
       if (i < hit.length && !stop) await pause(delay);

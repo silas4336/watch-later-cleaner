@@ -214,3 +214,17 @@ test('排除關鍵字：標題夾零寬字元、軟連字號、異體選擇符�
   // 只有看不見的字元等於留白
   assert.deepEqual(plain(parseFilters({ kw: '\u200b,\u2060' }).kw), []);
 });
+
+test('關鍵字分別比對標題與頻道，不會跨欄位誤中', () => {
+  const v = info(video({ title: 'Learn Python', channel: 'Tips Daily' }));
+  assert.equal(matches(v, 0, 1, F({ kw: ['python tips'] })), false);
+  assert.equal(matches(v, 0, 1, F({ nokw: ['python tips'] })), true);
+  assert.equal(matches(v, 0, 1, F({ kw: ['learn python'] })), true);
+  assert.equal(matches(v, 0, 1, F({ kw: ['tips daily'] })), true);
+  assert.equal(matches(v, 0, 1, F({ nokw: ['tips daily'] })), false);
+});
+
+test('每批間隔上限 3600 秒，避免 setTimeout 溢位成 0 秒連發', () => {
+  assert.deepEqual(plain(runSettings({ size: '', gap: '3600' })), { size: 100, gapMs: 3600000 });
+  for (const gap of ['3600.5', '2147484', '1e9']) assert.throws(() => runSettings({ size: '', gap }), /「每批間隔（秒）」最多 3600 秒/, gap);
+});

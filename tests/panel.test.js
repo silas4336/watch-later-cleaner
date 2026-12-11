@@ -479,3 +479,20 @@ test('DOM 缺少 ytd-app 元件時回報明確錯誤且釋放忙碌狀態', asyn
   await p.$('prev').onclick();
   assert.equal(p.status(), '錯誤：找不到 YouTube 頁面元件，請重新整理後再試');
 });
+
+test('每批間隔設很長（200 秒）時，第一次失敗仍會重試', async () => {
+  const p = boot({ statuses: ['STATUS_FAILED', 'STATUS_SUCCEEDED'] });
+  p.set({ oldest: '1', gap: '200', dry: false, ask: false });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 2);
+  assert.deepEqual(p.sent[0], p.sent[1]);
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 1 部。');
+});
+
+test('每批間隔超過上限時擋下並指出欄位，不送出', async () => {
+  const p = boot();
+  p.set({ oldest: '1', gap: '2147484', dry: false, ask: false });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 0);
+  assert.match(p.status(), /「每批間隔（秒）」最多 3600 秒/);
+});
