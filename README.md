@@ -56,7 +56,7 @@
 
 ## 開發
 
-篩選邏輯的單元測試（需要 Node 18 以上，不用安裝套件）：
+測試（需要 Node 18 以上，不用安裝套件）：`tests/filters.test.js` 測篩選邏輯，`tests/panel.test.js` 用一個很小的假 DOM 跑整份 `content.js`，測面板與預覽、刪除、停止、匯出的流程。假 DOM 測不到真的 YouTube 頁面和 Chrome 的畫面，改完仍要在瀏覽器裡實際試一次。
 
 ```
 node --test

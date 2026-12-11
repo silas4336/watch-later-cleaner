@@ -143,3 +143,12 @@ test('CSV 儲存格：公式開頭補單引號、雙引號加倍、沒有值留�
   assert.equal(csvCell(120), '"120"');
   assert.equal(csvCell(null), '""');
 });
+
+test('錯誤帶著欄位 ID，面板才能標出是哪一格', () => {
+  const field = (fn) => { try { fn(); } catch (e) { return e.field; } return null; };
+  assert.equal(field(() => parseFilters({ keep: '-5' })), 'keep');
+  assert.equal(field(() => parseFilters({ age: 'x' })), 'age');
+  assert.equal(field(() => parseFilters({ watch: 'nope' })), 'watch');
+  assert.equal(field(() => runSettings({ size: '0.5', gap: '' })), 'size');
+  assert.equal(field(() => runSettings({ size: '', gap: '-1' })), 'gap');
+});
