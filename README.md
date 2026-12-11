@@ -62,6 +62,17 @@
 node --test
 ```
 
+視覺回歸與實際瀏覽器測試（`tests/visual/`，需要安裝開發套件 `@playwright/test` 和它的 Chromium）：測試會把 YouTube 播放清單網址接到假頁 `tests/visual/fixture.html`，其他對外請求全部擋掉，不會連到真的 YouTube。
+
+```
+npm install
+npx playwright install chromium
+npm run test:visual:update   # 第一次：拍基準截圖，存在 tests/visual/*-snapshots/
+npm run test:visual          # 之後：和基準比對，報告在 playwright-report/
+```
+
+改了外觀後先看 `playwright-report/` 的差異，確定是想要的變化再執行 `npm run test:visual:update` 更新基準並 commit。基準截圖依作業系統分開存（字型不同）。`npm install` 只裝開發用的套件，擴充功能本身不依賴它們；資料夾裡多了 `node_modules/` 也照樣可以「載入未封裝項目」。
+
 需要 Chrome 111 以上（內容腳本在頁面環境 `world: "MAIN"` 執行）。
 
 ## 免責聲明

@@ -1,0 +1,84 @@
+<!doctype html>
+<!-- 視覺回歸測試用的假 YouTube 播放清單頁：只做 content.js 會讀的元件與欄位。
+     測試時用 Playwright 攔截 https://www.youtube.com/playlist?list=WL 回傳這個檔案，不會連到真的 YouTube。 -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Watch later - YouTube（測試用假頁）</title>
+<style>
+  body { margin: 0; background: #0f0f0f; color: #f1f1f1; font: 14px/1.4 Arial, sans-serif }
+  header { height: 56px; display: flex; align-items: center; padding: 0 16px; border-bottom: 1px solid #272727 }
+  header input { margin-left: 24px; width: 320px; background: #121212; color: #f1f1f1; border: 1px solid #303030; border-radius: 20px; padding: 6px 14px }
+  main { padding: 16px 24px; max-width: 900px }
+  ytd-playlist-video-renderer { display: flex; gap: 12px; align-items: center; padding: 8px; border-radius: 8px }
+  .thumb { position: relative; width: 120px; height: 68px; background: #333; border-radius: 6px; overflow: hidden; flex: none }
+  .thumb .len { position: absolute; right: 4px; bottom: 4px; background: #000c; font-size: 11px; padding: 0 4px; border-radius: 3px }
+  .thumb .bar { position: absolute; left: 0; bottom: 0; height: 3px; background: #f00 }
+  .meta small { color: #aaa; display: block }
+</style>
+</head>
+<body>
+<ytd-app>
+  <header><b>YouTube（假頁）</b><input id="search" placeholder="Search" aria-label="Search"></header>
+  <main>
+    <h1>Watch later</h1>
+    <yt-sort-filter-sub-menu-renderer></yt-sort-filter-sub-menu-renderer>
+    <div id="list"></div>
+  </main>
+</ytd-app>
+<script>
+  // 照「新增日期（最舊）」排好的 12 部；欄位格式和 YouTube playlist 資料相同
+  const VIDEOS = [
+    ['Lofi beats to study to', 'Chill Ch', 3600, '4 年前', 0],
+    ['How to cook rice perfectly', 'Kitchen 101', 420, '3 年前', 100],
+    ['=Formula title test', 'Spreadsheet Fan', 300, '3 年前', 0],
+    ['React 教學 第一集', '前端小教室', 1500, '2 年前', 45],
+    ['Tokyo walk 4K', 'Walker', 5400, '2 年前', 0],
+    ['Beyblade X 開箱', '陀螺頻道', 640, '1 年前', 95],
+    ['Short clip', 'Shorts Ch', 45, '11 個月前', 0],
+    ['Podcast EP.120', 'Talk Show', 4200, '8 個月前', 10],
+    ['Live concert 2025', 'Music Live', null, '6 個月前', 0],
+    ['UI design review', 'Design Ch', 900, '3 個月前', 0],
+    ['Christmas songs', 'Choir', 1800, '2 週前', 0],
+    ['News today', 'News Ch', 600, '3 天前', 0],
+  ];
+  const fmt = (s) => s == null ? 'LIVE' : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  const list = document.getElementById('list');
+  VIDEOS.forEach(([title, channel, seconds, age, watched], i) => {
+    const el = document.createElement('ytd-playlist-video-renderer');
+    el.data = {
+      videoId: `vid${i}`,
+      setVideoId: `set${i}`,
+      title: { runs: [{ text: title }] },
+      shortBylineText: { runs: [{ text: channel }] },
+      lengthSeconds: seconds == null ? undefined : String(seconds),
+      videoInfo: { runs: [{ text: `${(i + 1) * 1000} 次觀看` }, { text: ' • ' }, { text: age }] },
+      thumbnailOverlays: watched ? [{ thumbnailOverlayResumePlaybackRenderer: { percentDurationWatched: watched } }] : [],
+    };
+    el.innerHTML = `<div class="thumb"><span class="len"></span><span class="bar"></span></div>
+      <div class="meta"><span class="t"></span><small></small></div>`;
+    el.querySelector('.len').textContent = fmt(seconds);
+    el.querySelector('.bar').style.width = `${watched}%`;
+    el.querySelector('.t').textContent = title;
+    el.querySelector('small').textContent = `${channel} • ${age}`;
+    list.append(el);
+  });
+  document.querySelector('yt-sort-filter-sub-menu-renderer').data = {
+    subMenuItems: ['手動', '新增日期（最新）', '新增日期（最舊）', '最熱門', '發布日期（最新）', '發布日期（最舊）']
+      .map((title, i) => ({ title, selected: i === 2, serviceEndpoint: { sortBy: i } })),
+  };
+  // YouTube 的指令系統替身：刪除指令照真的送 POST（測試攔下來回成功）
+  document.querySelector('ytd-app').resolveCommand = (cmd) => {
+    if (cmd.playlistEditEndpoint) {
+      fetch(cmd.commandMetadata.webCommandMetadata.apiUrl, { method: 'POST', body: JSON.stringify(cmd.playlistEditEndpoint) }).catch(() => {});
+    }
+  };
+  // 模擬 YouTube 的全頁快捷鍵：記下傳到 document 的按鍵；按 / 會跳到搜尋框
+  window.__keys = [];
+  document.addEventListener('keydown', (e) => {
+    window.__keys.push(e.key);
+    if (e.key === '/') { e.preventDefault(); document.getElementById('search').focus(); }
+  });
+</script>
+</body>
+</html>

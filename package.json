@@ -1,0 +1,13 @@
+{
+  "name": "watch-later-cleaner",
+  "private": true,
+  "description": "開發用：測試指令與開發套件。擴充功能本身不需要安裝任何套件。",
+  "scripts": {
+    "test": "node --test",
+    "test:visual": "playwright test",
+    "test:visual:update": "playwright test --update-snapshots"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.0"
+  }
+}
