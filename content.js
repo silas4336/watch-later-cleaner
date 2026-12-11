@@ -6,9 +6,18 @@
   window.__wlCleaner = 1;
 
   const ITEM = 'ytd-playlist-video-renderer';
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 按「停止」或離開清單時要叫醒正在等的 sleep／waitFor：退避重試一等可能好幾分鐘，以前按了停止要等到睡完才停
+  const wakers = new Set();
+  const wakeAll = () => { for (const w of [...wakers]) w(); };
+  const sleep = (ms) => new Promise((r) => {
+    const done = () => { clearTimeout(t); wakers.delete(done); r(); };
+    const t = setTimeout(done, ms);
+    wakers.add(done);
+  });
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const items = () => $$(ITEM).filter((e) => e.data?.videoId);
+  // 只要第一部：querySelector 找到第一個就停，不必掃過幾千部（等排序換好時每次 DOM 變動都會呼叫）
+  const firstItem = () => { const e = document.querySelector(ITEM); return e?.data?.videoId ? e : items()[0]; };
   const app = () => document.querySelector('ytd-app');
   const listId = () => new URLSearchParams(location.search).get('list');
   // dirty：刪過之後「載入下一頁」仍用刪除前的位置，會跳過影片，必須重新整理才能再選。
@@ -18,9 +27,12 @@
   // 只靠 MutationObserver 等待：背景分頁的 setTimeout 會被 Chrome 節流到最慢一分鐘一次
   const waitFor = (cond, ms = 30000) => new Promise((resolve) => {
     if (cond()) return resolve(true);
-    const mo = new MutationObserver(() => { if (cond()) { mo.disconnect(); clearTimeout(t); resolve(true); } });
+    const finish = (v) => { mo.disconnect(); clearTimeout(t); wakers.delete(wake); resolve(v); };
+    const wake = () => finish(cond());
+    const mo = new MutationObserver(() => { if (cond()) finish(true); });
     mo.observe(document.querySelector('ytd-app') || document.body, { childList: true, subtree: true });
-    const t = setTimeout(() => { mo.disconnect(); resolve(cond()); }, ms);
+    const t = setTimeout(wake, ms);
+    wakers.add(wake);
   });
 
   // ---- edit_playlist 回應：resolveCommand 不回傳結果，只好從 fetch 讀回應確認 STATUS_SUCCEEDED
@@ -76,10 +88,10 @@
     const ep = sortItems()[2]?.serviceEndpoint;
     if (!ep) throw new Error('找不到排序選項（這個清單不支援排序）');
     say('切換排序為「新增日期（最舊）」…');
-    const first = items()[0];
+    const first = firstItem();
     app().resolveCommand(ep);
     // 清單會整個換掉：等原本第一部的元件消失或換了內容
-    await waitFor(() => !first?.isConnected || items()[0] !== first || items()[0]?.data?.videoId !== first.data.videoId, 30000);
+    await waitFor(() => !first?.isConnected || firstItem() !== first || firstItem()?.data?.videoId !== first.data.videoId, 30000);
     knownSort = 2;
     return true;
   }
@@ -94,7 +106,7 @@
       const n = items().length;
       say(`載入中… 已載入 ${n} 部`);
       app().resolveCommand(c.data.continuationEndpoint);
-      if (!(await waitFor(() => items().length > n, 30000))) return 'timeout';
+      if (!(await waitFor(() => items().length > n, 30000))) return stop ? 'stopped' : 'timeout';
     }
     return 'done';
   }
@@ -289,11 +301,19 @@
     }
     if (dirty && dirty === listId()) throw new Error('清單剛被修改過，請先重新整理頁面再操作');
     if (!sortItems().length) throw new Error('這頁不是可編輯的播放清單');
+    if (typeof app()?.resolveCommand !== 'function') throw new Error('找不到 YouTube 的指令介面，YouTube 可能改版了，這個工具暫時不能用');
+    // 「最舊在前」是靠排序選單的第 3 個選項；選項數量變了就可能換成別的排序，選錯順序會刪錯影片，寧可先停用
+    if (sortItems().length !== SORT.length) throw new Error('排序選項跟預期不同，YouTube 可能改版了；為了不刪錯影片，這個工具暫時不能用');
     const resorted = await sortOldestFirst(say);
+    if (stop) { say('已停止，沒有篩選。'); return []; }
     // 只限「刪除最舊 N 部」時，最上面 N 部就夠了，不必載入整份清單
     const onlyOldest = f.oldest && !f.keep;
     const loaded = await load(say, onlyOldest ? f.oldest : Infinity);
     const all = items();
+    if (!all.length) {
+      say(loaded === 'stopped' ? '已停止，沒有篩選。' : '這頁找不到影片資料：清單是空的，或 YouTube 改版了');
+      return [];
+    }
     if (all.some((e) => !e.data.setVideoId)) throw new Error('這個帳號的清單版面沒有 setVideoId，無法批次移除');
     const hit = all.filter((e, i) => matches(info(e.data), i, all.length, f));
     all.forEach((e) => { e.style.outline = ''; });
@@ -326,8 +346,17 @@
   $('stop').onclick = () => {
     if (!busy) return;
     stop = true;
+    wakeAll();
     say('停止中…（這一批送完就停）');
   };
+  // 執行中在 YouTube 裡點到別的頁面：停下來。以前會繼續刪，刪完還會重新整理使用者正在看的頁面，
+  // 而且之後的批次會用新頁面的清單 ID 送出
+  document.addEventListener('yt-navigate-start', () => {
+    if (!busy || stop) return;
+    stop = true;
+    wakeAll();
+    say('離開了原本的清單，已停止（送出中的那一批會送完）。');
+  });
 
   $('csv').onclick = run(async () => {
     const hit = await select(filters());
@@ -343,9 +372,12 @@
     say(`已匯出 ${hit.length} 部`);
   });
 
+  const AGAIN = '請重新整理頁面看目前的總數，再按一次可以接著刪。';
   $('del').onclick = run(async () => {
     // 先檢查每批筆數與間隔，免得載入整份清單後才發現填錯
     const { size, gapMs } = runSettings({ size: val('size'), gap: val('gap') });
+    // 清單 ID 在開始時記下：途中切到別頁，location 會變，不能再從網址讀
+    const playlistId = listId();
     const hit = await select(filters());
     if (stop) return say('已停止，沒有刪除任何影片。');
     if (!hit.length) return;
@@ -364,20 +396,23 @@
         continue;
       }
       const res = await edit({
-        playlistId: listId(),
+        playlistId,
         actions: chunk.map((e) => ({ setVideoId: e.data.setVideoId, action: 'ACTION_REMOVE_VIDEO' })),
       });
       if (res.status === 'STATUS_SUCCEEDED') {
-        dirty = listId();
+        dirty = playlistId;
         chunk.forEach((e) => e.remove());
         done += chunk.length;
         i += chunk.length;
         delay = gapMs;
         say(`已移除 ${done} / ${hit.length}`);
+      } else if (res.http >= 400 && res.http < 500 && res.http !== 408 && res.http !== 429) {
+        // 被拒絕（例如登入過期、請求格式不對）重試也不會成功，不必退避等五分鐘
+        throw new Error(`YouTube 拒絕了刪除請求（HTTP ${res.http}），已停止。已移除 ${done} 部。${AGAIN}`);
       } else {
         // 失敗多半是被限速：退避加倍後重試同一批，太久就放棄
         delay = Math.max(delay * 2, 5000);
-        if (delay > 5 * 60 * 1000) throw new Error(`連續失敗，已停止。已移除 ${done} 部。最後回應：${JSON.stringify(res)}`);
+        if (delay > 5 * 60 * 1000) throw new Error(`連續失敗，已停止。已移除 ${done} 部。${AGAIN}最後回應：${JSON.stringify(res)}`);
         say(`這批失敗（${JSON.stringify(res)}），${delay / 1000} 秒後重試… 已移除 ${done} / ${hit.length}`);
       }
       if (i < hit.length && !stop) await sleep(delay);
@@ -385,7 +420,11 @@
     const msg = `${stop ? '已停止' : '完成'}，${dry ? '模擬' : '移除'} ${done} 部。`
       + (dry ? '沒有實際刪除；要真的刪除，請取消勾選「模擬（不實際刪除）」再按一次。' : '');
     // 這次沒真的刪到這份清單（模擬、或一批都沒成功）就不必重新整理
-    if (dirty !== listId()) return say(msg);
+    if (dirty !== playlistId) return say(msg);
+    // 途中離開了這份清單：不要重新整理使用者現在看的頁面
+    if (location.pathname !== '/playlist' || listId() !== playlistId) {
+      return say(`${msg}離開了原本的清單，所以沒有重新整理；回到那份清單請先重新整理頁面。`);
+    }
     // 重新整理讓清單位置與總數歸零重算；結果訊息帶過去顯示
     // sessionStorage 被瀏覽器設定封鎖時會丟錯：照樣重新整理，只是看不到結果訊息
     try { sessionStorage.wlCleanerMsg = msg; } catch (e) { console.warn('[WL cleaner] 無法暫存結果訊息，重新整理後不會顯示', e); }

@@ -42,9 +42,13 @@
     ['Christmas songs', 'Choir', 1800, '2 週前', 0],
     ['News today', 'News Ch', 600, '3 天前', 0],
   ];
+  // 網址加 &n=3000 可以做出超長清單（多出來的是編號影片），和 YouTube 一樣一次只給 100 部，捲到底再續載
+  const TOTAL = Math.max(VIDEOS.length, Number(new URLSearchParams(location.search).get('n')) || 0);
+  for (let i = VIDEOS.length; i < TOTAL; i++) VIDEOS.push([`Video #${i + 1}`, `Channel ${i % 37}`, 60 + (i * 37) % 3600, `${1 + (i % 11)} 個月前`, i % 5 ? 0 : 100]);
+  const PAGE = 100;
   const fmt = (s) => s == null ? 'LIVE' : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
   const list = document.getElementById('list');
-  VIDEOS.forEach(([title, channel, seconds, age, watched], i) => {
+  const render = ([title, channel, seconds, age, watched], i) => {
     const el = document.createElement('ytd-playlist-video-renderer');
     el.data = {
       videoId: `vid${i}`,
@@ -61,14 +65,25 @@
     el.querySelector('.bar').style.width = `${watched}%`;
     el.querySelector('.t').textContent = title;
     el.querySelector('small').textContent = `${channel} • ${age}`;
-    list.append(el);
-  });
+    return el;
+  };
+  let shown = 0;
+  const more = document.createElement('ytd-continuation-item-renderer');
+  more.data = { continuationEndpoint: { continuationCommand: { token: 'next' } } };
+  const showNext = () => {
+    more.remove();
+    list.append(...VIDEOS.slice(shown, shown + PAGE).map((v, k) => render(v, shown + k)));
+    shown = Math.min(shown + PAGE, VIDEOS.length);
+    if (shown < VIDEOS.length) list.append(more);
+  };
+  showNext();
   document.querySelector('yt-sort-filter-sub-menu-renderer').data = {
     subMenuItems: ['手動', '新增日期（最新）', '新增日期（最舊）', '最熱門', '發布日期（最新）', '發布日期（最舊）']
       .map((title, i) => ({ title, selected: i === 2, serviceEndpoint: { sortBy: i } })),
   };
   // YouTube 的指令系統替身：刪除指令照真的送 POST（測試攔下來回成功）
   document.querySelector('ytd-app').resolveCommand = (cmd) => {
+    if (cmd.continuationEndpoint) setTimeout(showNext, 20);
     if (cmd.playlistEditEndpoint) {
       fetch(cmd.commandMetadata.webCommandMetadata.apiUrl, { method: 'POST', body: JSON.stringify(cmd.playlistEditEndpoint) }).catch(() => {});
     }

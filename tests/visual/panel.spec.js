@@ -133,3 +133,36 @@ test.describe('窄視窗（WCAG 1.4.10）', () => {
     await expect(page).toHaveScreenshot('page-narrow.png');
   });
 });
+
+test('超長清單（3000 部）：續載到底並在時限內篩完', async ({ page }) => {
+  test.setTimeout(180000);
+  await openPanel(page, '&n=3000');
+  await page.getByLabel('保留最新 N 部').fill('100');
+  const t0 = Date.now();
+  await page.getByRole('button', { name: '預覽' }).click();
+  await expect(status(page)).toContainText('已載入 3000 部，符合 2900 部', { timeout: 150000 });
+  test.info().annotations.push({ type: '耗時', description: `${Date.now() - t0} 毫秒` });
+  await expect(status(page)).not.toContainText('注意');
+});
+
+test('執行中切到別的頁面：停下來，不重新整理', async ({ page }) => {
+  const edits = await openPanel(page, '&n=600');
+  await page.getByLabel('觀看狀態').selectOption('unseen');
+  await page.getByLabel('每批刪幾部').fill('10');
+  await page.getByLabel('每批間隔（秒）').fill('1');
+  await page.getByLabel('模擬（不實際刪除）').uncheck();
+  page.once('dialog', (d) => d.accept());
+  await page.getByRole('button', { name: '刪除符合的' }).click();
+  await expect(status(page)).toContainText('已移除 10 /', { timeout: 30000 });
+  let reloaded = false;
+  page.on('load', () => { reloaded = true; });
+  // YouTube 換頁時先發 yt-navigate-start，網址接著換掉
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('yt-navigate-start'));
+    history.pushState({}, '', '/watch?v=abc');
+  });
+  await expect(status(page)).toContainText('已停止', { timeout: 10000 });
+  await page.waitForTimeout(1500);
+  expect(reloaded).toBe(false);
+  expect(new Set(edits.map((e) => e.playlistId))).toEqual(new Set(['WL']));
+});

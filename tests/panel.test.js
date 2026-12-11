@@ -101,6 +101,9 @@ function setup({
   responses = [],
   saved = {},
   storageBlocked = false,
+  scale = 1000,
+  sortCount = 6,
+  noApp = false,
 } = {}) {
   const doc = { activeElement: null, downloads: [], listeners: {} };
   const make = (tag) => Object.assign(new El(tag), { doc });
@@ -118,7 +121,7 @@ function setup({
   state.mutate = () => { for (const o of [...state.observers]) o.cb([]); };
   state.setVideos(videos);
 
-  const sortMenu = { data: { subMenuItems: SORT_TITLES.map((title, i) => ({ title, selected: i === sort, serviceEndpoint: { sortBy: i } })) } };
+  const sortMenu = { data: { subMenuItems: SORT_TITLES.slice(0, sortCount).map((title, i) => ({ title, selected: i === sort, serviceEndpoint: { sortBy: i } })) } };
   const app = {
     resolveCommand(cmd) {
       state.commands.push(cmd);
@@ -137,7 +140,7 @@ function setup({
   };
   const query = (sel) => {
     if (sel === 'ytd-playlist-video-renderer') return state.items;
-    if (sel === 'ytd-app') return [app];
+    if (sel === 'ytd-app') return [noApp ? {} : app];
     if (sel === 'yt-sort-filter-sub-menu-renderer') return sort == null ? [] : [sortMenu];
     if (sel === 'ytd-continuation-item-renderer') return state.cont ? [{ data: { continuationEndpoint: { continuationEndpoint: true } }, isConnected: true }] : [];
     return [];
@@ -151,7 +154,7 @@ function setup({
     const spec = typeof r === 'string' ? { status: r } : r;
     if (spec.delay) await new Promise((res) => setTimeout(res, spec.delay));
     if (spec.reject) throw new TypeError('Failed to fetch');
-    return { status: 200, clone: () => ({ json: async () => ({ status: spec.status }) }) };
+    return { status: spec.http ?? 200, clone: () => ({ json: async () => ({ status: spec.status }) }) };
   };
   class MutationObserver {
     constructor(cb) { this.cb = cb; }
@@ -169,8 +172,8 @@ function setup({
     },
     sessionStorage: Object.assign(Object.create({ removeItem(k) { delete this[k]; } }), stored),
     MutationObserver,
-    // 時間縮短 1000 倍：60 秒逾時變 60 毫秒，測試不用真的等
-    setTimeout: (f, ms = 0) => setTimeout(f, ms / 1000),
+    // 時間預設縮短 1000 倍：60 秒逾時變 60 毫秒，測試不用真的等
+    setTimeout: (f, ms = 0) => setTimeout(f, ms / scale),
     clearTimeout,
     confirm: (msg) => { state.confirms.push(msg); return confirmAnswer; },
     console: { error() {}, warn() {}, log() {} },
@@ -189,7 +192,8 @@ function setup({
   const status = () => $('st').textContent;
   const set = (id, v) => { $(id).value = v; };
   const press = (id) => $(id).click();
-  const navigate = (p, l) => { ctx.location.pathname = p; ctx.location.search = `?list=${l}`; for (const f of doc.listeners['yt-navigate-finish'] ?? []) f(); };
+  const fire = (t) => { for (const f of doc.listeners[t] ?? []) f(); };
+  const navigate = (p, l) => { fire('yt-navigate-start'); ctx.location.pathname = p; ctx.location.search = `?list=${l}`; fire('yt-navigate-finish'); };
   return { doc, ctx, state, host, root, $, status, set, press, navigate, blobs };
 }
 
@@ -516,4 +520,112 @@ test('匯出 CSV：有標題列，公式開頭的標題補單引號', async () =
   assert.deepEqual([...bytes.slice(0, 3)], [0xef, 0xbb, 0xbf], '開頭要有 BOM，Excel 才認得 UTF-8');
   assert.match(text, /^videoId,標題,頻道,秒數,觀看%,資訊,網址\n/);
   assert.match(text, /"v0","'=cmd\(\)"/);
+});
+
+// ---- 第三輪：中途取消、離開頁面、錯誤恢復、YouTube 改版、重複點擊
+const ms = (n) => new Promise((r) => setTimeout(r, n));
+
+test('退避等待中按停止：馬上停，不用等到睡完', async () => {
+  // 用真實時間：第一批失敗後要等 5 秒才重試
+  const p = setup({ scale: 1, responses: ['STATUS_FAILED'] });
+  p.set('oldest', '2');
+  p.set('gap', '0');
+  p.$('dry').checked = false;
+  const t0 = Date.now();
+  const running = p.press('del');
+  await ms(50);
+  assert.match(p.status(), /5 秒後重試/);
+  p.press('stop');
+  await running;
+  assert.ok(Date.now() - t0 < 1000, `停止花了 ${Date.now() - t0} 毫秒`);
+  assert.equal(p.state.edits.length, 1, '停止後不該再送');
+  assert.equal(p.status(), '已停止，移除 0 部。');
+  assert.equal(p.state.reloads, 0);
+});
+
+test('續載等待中按停止：馬上停，結果註明是停止不是逾時', async () => {
+  const p = setup({ scale: 1, continuation: true });
+  p.set('watch', 'unseen');
+  const t0 = Date.now();
+  const running = p.press('prev');
+  await ms(30);
+  p.press('stop');
+  await running;
+  assert.ok(Date.now() - t0 < 1000);
+  assert.match(p.status(), /注意：已停止載入/);
+});
+
+test('YouTube 拒絕刪除（HTTP 403）：不重試，直接停並說明怎麼接著做', async () => {
+  const p = setup({ responses: [{ status: undefined, http: 403 }] });
+  p.set('oldest', '2');
+  p.set('gap', '0');
+  p.$('dry').checked = false;
+  await p.press('del');
+  assert.equal(p.state.edits.length, 1);
+  assert.match(p.status(), /錯誤：YouTube 拒絕了刪除請求（HTTP 403），已停止。已移除 0 部。請重新整理頁面看目前的總數/);
+});
+
+test('被限速（HTTP 429）照舊退避重試', async () => {
+  const p = setup({ responses: [{ status: undefined, http: 429 }] });
+  p.set('oldest', '2');
+  p.set('gap', '0');
+  p.$('dry').checked = false;
+  await p.press('del');
+  assert.equal(p.state.edits.length, 2);
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 2 部。');
+});
+
+test('刪除途中切到別的頁面：停下來、不重新整理別的頁面、清單 ID 不變', async () => {
+  const p = setup({ responses: [{ status: 'STATUS_SUCCEEDED', delay: 40 }] });
+  p.set('oldest', '4');
+  p.set('size', '2');
+  p.set('gap', '0');
+  p.$('dry').checked = false;
+  const running = p.press('del');
+  await ms(10);
+  p.navigate('/watch', 'PLother');
+  await running;
+  assert.equal(p.state.edits.length, 1, '送出中的那一批送完就停');
+  assert.equal(p.state.edits[0].playlistId, 'WL');
+  assert.equal(p.state.reloads, 0, '不能重新整理使用者正在看的頁面');
+  assert.match(p.status(), /已停止，移除 2 部。離開了原本的清單，所以沒有重新整理/);
+  // 回到原本的清單（沒重新整理）：要先重新整理才能再選
+  p.navigate('/playlist', 'WL');
+  await p.press('prev');
+  assert.match(p.status(), /清單剛被修改過/);
+});
+
+test('排序選項數量變了（YouTube 改版）：不篩選、不刪', async () => {
+  const p = setup({ sortCount: 5 });
+  p.set('oldest', '1');
+  p.$('dry').checked = false;
+  await p.press('del');
+  assert.match(p.status(), /排序選項跟預期不同，YouTube 可能改版了/);
+  assert.equal(p.state.commands.length, 0);
+});
+
+test('找不到 YouTube 的指令介面：清楚的錯誤訊息，不是程式錯誤', async () => {
+  const p = setup({ noApp: true });
+  p.set('oldest', '1');
+  await p.press('prev');
+  assert.equal(p.status(), '錯誤：找不到 YouTube 的指令介面，YouTube 可能改版了，這個工具暫時不能用');
+});
+
+test('頁面上沒有影片資料：說明是空清單或改版，不顯示「符合 0 部」', async () => {
+  const p = setup({ videos: [] });
+  p.set('oldest', '1');
+  await p.press('prev');
+  assert.equal(p.status(), '這頁找不到影片資料：清單是空的，或 YouTube 改版了');
+});
+
+test('連按兩次刪除：只跑一次', async () => {
+  const p = setup();
+  p.set('oldest', '2');
+  p.set('gap', '0');
+  p.$('dry').checked = false;
+  await Promise.all([p.press('del'), p.press('del'), p.press('prev'), p.press('csv')]);
+  assert.equal(p.state.confirms.length, 1);
+  assert.equal(p.state.edits.length, 1);
+  assert.equal(p.doc.downloads.length, 0);
+  assert.equal(p.state.reloads, 1);
 });

@@ -25,9 +25,9 @@ async function routeYouTube(target) {
 }
 
 // 不載入擴充功能，直接把 content.js 放進假頁（擴充功能也是在頁面環境 world: MAIN 執行，效果相同）
-async function openPanel(page) {
+async function openPanel(page, query = '') {
   const edits = await routeYouTube(page);
-  await page.goto(PLAYLIST_URL);
+  await page.goto(PLAYLIST_URL + query);
   await inject(page);
   return edits;
 }
