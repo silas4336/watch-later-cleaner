@@ -1030,3 +1030,26 @@ test('A8：缺欄位的影片和別份清單的影片混在一起：不刪', asy
   assert.deepEqual(ids(p), []);
   assert.match(p.status(), /^錯誤：.*別份清單/);
 });
+
+test('A3：換排序、改清單名稱也走 edit_playlist：不算改過影片，切完排序照常刪', async () => {
+  const p = boot({ sortIdx: 1, onSort: (rows, page, title) => {
+    p.userEdit({ playlistId: 'WL', actions: [{ action: 'ACTION_SET_PLAYLIST_VIDEO_ORDER', playlistVideoOrder: 2 }] }, succeeded);
+    setTimeout(() => sorter()(rows, page, title), 1);
+  } });
+  refill(p.rows, NEWEST);
+  await p.userEdit({ playlistId: 'WL', actions: [{ action: 'ACTION_SET_PLAYLIST_NAME', playlistName: 'x' }] }, succeeded);
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.equal(p.status(), '完成，移除 2 部。重新整理中…');
+  assert.deepEqual(ids(p), ['s0', 's1']);
+});
+
+test('A3：用其他選單移除（依影片 ID）或搬動影片：要先重新整理才能再選', async () => {
+  for (const action of ['ACTION_REMOVE_VIDEO_BY_VIDEO_ID', 'ACTION_MOVE_VIDEO_AFTER', 'ACTION_MOVE_VIDEO_BEFORE']) {
+    const p = boot();
+    await p.userEdit({ playlistId: 'WL', actions: [{ action, setVideoId: 's0', removedVideoId: 'v0' }] }, succeeded);
+    p.set({ ...REAL, oldest: '1' });
+    await p.$('del').onclick();
+    assert.equal(p.sent.length, 0, action);
+  }
+});

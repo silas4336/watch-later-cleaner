@@ -109,8 +109,9 @@
     const removed = actions.filter((x) => x.action === 'ACTION_REMOVE_VIDEO' && x.setVideoId).map((x) => x.setVideoId);
     const ours = w && !w.seen && w.pid === pid && removed.length === actions.length && w.key === keyOf(removed);
     if (ours) w.seen = true;
-    // 移除或搬動過影片，這一頁的位置就不準了，不能再拿來選。使用者自己改的一送出就算，不等結果；單純加入影片不影響
-    const moved = actions.some((x) => x.action !== 'ACTION_ADD_VIDEO');
+    // 移除或搬動過影片，這一頁的位置就不準了，不能再拿來選。使用者自己改的一送出就算，不等結果；加入影片不影響。
+    // 換排序也可能走同一個網址，而且換完整份清單會重新載入，不能算（REMOVE 也含有 MOVE）
+    const moved = actions.some((x) => /MOVE_VIDEO/.test(x.action));
     if (moved && !ours) markDirty(pid);
     const res = await replied;
     if (res.status === 'STATUS_SUCCEEDED') {
