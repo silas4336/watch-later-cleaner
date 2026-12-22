@@ -17,6 +17,25 @@
   // chipStale：我們送過「最新在前」的指令（確認方向用），畫面上的排序標籤不會跟著變，這一頁之後都不能再信它
   let stop = false, busy = false, sortedHead = null, chipStale = false, runList = null;
   const dirtyLists = new Set();
+  // 別的分頁改過清單後，這一頁載入的位置一樣不準。改過的時間記在 localStorage，比這一頁開始載入的時間晚就要重新整理
+  // 用「現在－已經過的時間」算載入時間，不用 performance.timeOrigin：電腦睡眠或校時後它會和 Date.now() 對不起來
+  const bornAt = Date.now() - performance.now();
+  const changedKey = (pid) => `wlCleaner:changed:${pid}`;
+  const markDirty = (pid) => {
+    dirtyLists.add(pid);
+    try { localStorage.setItem(changedKey(pid), String(Date.now())); } catch (e) { console.warn('[WL cleaner] 無法通知其他分頁這份清單改過了', e); }
+  };
+  const isDirty = (pid) => {
+    if (dirtyLists.has(pid)) return true;
+    try {
+      const t = Number(localStorage.getItem(changedKey(pid)));
+      // 比現在還晚的是時鐘被往回調過，不算，否則怎麼重新整理都不能用
+      return t >= bornAt && t <= Date.now();
+    } catch (e) {
+      console.warn('[WL cleaner] 讀不到其他分頁的修改紀錄', e);
+      return false;
+    }
+  };
   // 等待中按「停止」或離開清單要立刻醒來；不用短間隔輪詢，背景分頁的計時器鏈會被 Chrome 節流到一分鐘一次
   // 退避等待、等載入、等換排序都登記在這裡，停止時一起叫醒
   const wakers = new Set();
@@ -83,13 +102,13 @@
     if (ours) w.seen = true;
     // 移除或搬動過影片，這一頁的位置就不準了，不能再拿來選。使用者自己改的一送出就算，不等結果；單純加入影片不影響
     const moved = actions.some((x) => x.action !== 'ACTION_ADD_VIDEO');
-    if (moved && !ours) dirtyLists.add(pid);
+    if (moved && !ours) markDirty(pid);
     const res = await replied;
     if (res.status === 'STATUS_SUCCEEDED') {
       if (!gone.has(pid)) gone.set(pid, new Set());
       removed.forEach((id) => gone.get(pid).add(id));
     }
-    if (moved && (res.status === 'STATUS_SUCCEEDED' || !res.status)) dirtyLists.add(pid);
+    if (moved && (res.status === 'STATUS_SUCCEEDED' || !res.status)) markDirty(pid);
     if (ours) w.settle(res);
   }
   const origFetch = window.fetch;
@@ -352,7 +371,7 @@
       say(f.nokw.length ? '「排除（保留）含」只會保護影片，請再設定至少一個選取條件' : '請至少設定一個條件');
       return { hit: [] };
     }
-    if (dirtyLists.has(listId())) throw new Error('清單剛被修改過，請先重新整理頁面再操作');
+    if (isDirty(listId())) throw new Error('清單剛被修改過，請先重新整理頁面再操作');
     if (!app()?.resolveCommand) throw new Error('找不到 YouTube 頁面元件，請重新整理後再試');
     if (!sortItems().length) throw new Error('這頁不是可編輯的播放清單');
     // 只有這兩個條件看順序；其他條件不必動使用者的排序設定，認不得排序選項的介面語言也能用
@@ -362,7 +381,7 @@
     const onlyOldest = f.oldest && !f.keep;
     const complete = await load(say, onlyOldest ? f.oldest : Infinity);
     // 載入途中使用者自己移除或搬動了影片：下一頁會跳過影片，位置已經不準
-    if (dirtyLists.has(runList)) throw new Error('清單在載入途中被修改過，沒有刪除任何影片。請重新整理頁面再操作');
+    if (isDirty(runList)) throw new Error('清單在載入途中被修改過，沒有刪除任何影片。請重新整理頁面再操作');
     // 載入途中切走：畫面上已經是別的清單的影片，不能拿來算
     if (leftRun()) throw new Error('已離開原本的清單，沒有刪除任何影片');
     const nodes = $$(ITEM);
@@ -403,7 +422,13 @@
   const run = (fn) => async () => {
     if (busy) return say('上一個動作還在進行，請等它結束或先按「停止」');
     busy = true; stop = false; runList = listId();
-    try { await fn(); } catch (e) { say('錯誤：' + e.message); console.error('[WL cleaner]', e); }
+    try {
+      // 同一份清單同時只讓一個分頁操作（預覽也會換排序、載入清單）。用 Web Locks：分頁關掉或當掉時瀏覽器會自己放開
+      await navigator.locks.request(`wlCleaner:${runList}`, { ifAvailable: true }, async (lock) => {
+        if (!lock) throw new Error('另一個分頁正在處理這份清單，請等它結束再操作');
+        await fn();
+      });
+    } catch (e) { say('錯誤：' + e.message); console.error('[WL cleaner]', e); }
     busy = false;
   };
 
@@ -459,12 +484,12 @@
       const left = ids.slice(i, i + size).filter((id) => !isGone(pid, id));
       const res = left.length ? await edit(pid, left) : { status: 'STATUS_SUCCEEDED' };
       // 沒有收到結果（逾時、回應不是 JSON）時伺服器可能已經刪了，一樣要重新整理才能再選
-      if (!res.status) dirtyLists.add(pid);
+      if (!res.status) markDirty(pid);
       if (res.unsure) {
         throw new Error(`無法確認這一批 ${left.length} 部的結果（可能已經移除），已停止。之前已移除 ${done} 部。請重新整理頁面，用上方總數核對`);
       }
       if (res.status === 'STATUS_SUCCEEDED') {
-        dirtyLists.add(pid);
+        markDirty(pid);
         chunk.forEach((e) => e.remove());
         done += chunk.length;
         i += chunk.length;

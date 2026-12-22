@@ -48,7 +48,23 @@ const makeRow = (data, inHiddenPage = false) => Object.assign(new El('ytd-playli
 // 開一個新的「頁面」：n 部影片、指定每次 edit_playlist 的回應、可選的載入下一頁元件
 // sortIdx：隱藏的排序資料說目前選的是第幾項（可能過期）；chip：畫面上的排序標籤，null 是沒有 chip 的舊版面
 const SORT_TITLES = ['手動', '新增日期（最新）', '新增日期（最舊）', '最熱門', '發布日期（最新）', '發布日期（最舊）'];
-function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, how = 'request', hasApp = true } = {}) {
+// 同一個瀏覽器的分頁共用 localStorage 與 Web Locks；測多分頁時把同一個 browser 傳給兩次 boot
+const newBrowser = () => {
+  const store = new Map(), held = new Set();
+  return {
+    store,
+    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
+    locks: {
+      async request(name, { ifAvailable }, fn) {
+        assert.equal(ifAvailable, true, '不排隊等別的分頁');
+        if (held.has(name)) return fn(null);
+        held.add(name);
+        try { return await fn({ name }); } finally { held.delete(name); }
+      },
+    },
+  };
+};
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, how = 'request', hasApp = true, browser = newBrowser() } = {}) {
   // onSort／onLoad：模擬 YouTube 換排序、載入下一頁時怎麼改 rows；noReply：第幾次 edit_playlist 沒有回應
   // reply(ep, k)：第 k 次 edit_playlist 的回應內容（可以是 Promise）；how：頁面用哪種寫法呼叫 fetch
   const seenByServer = [], fetchErrors = [], replies = [];
@@ -114,6 +130,10 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     document,
     location: page.location,
     sessionStorage: {},
+    localStorage: browser.localStorage,
+    navigator: { locks: browser.locks },
+    // 每次 boot 都是剛開的頁面
+    performance: { now: ((t0) => () => performance.now() - t0)(performance.now()) },
     confirm: () => true,
     console,
     URLSearchParams,
@@ -823,4 +843,77 @@ test('A3：載入途中使用者自己移除影片：位置不準了，不刪', 
   await p.$('del').onclick();
   assert.deepEqual(ids(p), []);
   assert.match(p.status(), /^錯誤：清單在載入途中被修改過/);
+});
+
+// ---- A4：同時開好幾個分頁
+test('A4：另一個分頁正在刪同一份清單：這個分頁不能動；換別份清單可以', async () => {
+  const browser = newBrowser();
+  let during;
+  const b = boot({ browser });
+  b.set({ ...REAL, oldest: '2' });
+  const a = boot({ browser, onEdit: () => { during ??= (async () => {
+    await b.$('del').onclick();
+    const first = b.status();
+    b.navigate('?list=OTHER');
+    await b.$('prev').onclick();
+    return [first, b.status()];
+  })(); } });
+  a.set({ ...REAL, oldest: '4', size: '2' });
+  await a.$('del').onclick();
+  const [same, other] = await during;
+  assert.match(same, /^錯誤：另一個分頁正在處理這份清單/);
+  assert.match(other, /符合 2 部/);
+  assert.equal(b.sent.length, 0);
+  assert.equal(a.ctx.sessionStorage.wlCleanerMsg, '完成，移除 4 部。');
+});
+
+test('A4：別的分頁刪完之後，先前就開著的分頁要重新整理才能再刪；之後新開的可以', async () => {
+  const browser = newBrowser();
+  const a = boot({ browser }), b = boot({ browser });
+  a.set({ ...REAL, oldest: '2' });
+  await a.$('del').onclick();
+  b.set({ ...REAL, oldest: '2' });
+  await b.$('del').onclick();
+  assert.equal(b.sent.length, 0);
+  assert.match(b.status(), /^錯誤：清單剛被修改過/);
+  await new Promise((r) => setTimeout(r, 5));
+  const c = boot({ browser });
+  c.set({ ...REAL, oldest: '2' });
+  await c.$('del').onclick();
+  assert.equal(c.sent.length, 1);
+});
+
+test('A4：載入途中別的分頁改了這份清單：不刪', async () => {
+  const browser = newBrowser();
+  const other = boot({ browser });
+  const p = boot({ browser, continuation: true, onLoad: (rows) => {
+    other.userEdit({ playlistId: 'WL', actions: [{ action: 'ACTION_REMOVE_VIDEO', setVideoId: 's0' }] }, succeeded);
+    setTimeout(() => rows.push(makeRow(video(6))), 1);
+  } });
+  p.set({ ...REAL, oldest: '6' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：清單在載入途中被修改過/);
+});
+
+test('A4：操作失敗或停止後會放開鎖；時鐘往回調過的紀錄不會讓清單永遠不能用', async () => {
+  const browser = newBrowser();
+  const a = boot({ browser, hasApp: false }), b = boot({ browser });
+  a.set({ oldest: '1' });
+  await a.$('prev').onclick();
+  assert.match(a.status(), /^錯誤：找不到 YouTube/);
+  browser.store.set('wlCleaner:changed:WL', String(Date.now() + 1e9));
+  b.set({ oldest: '1' });
+  await b.$('prev').onclick();
+  assert.match(b.status(), /符合 1 部/);
+});
+
+test('A4：localStorage 被瀏覽器設定封鎖：單一分頁照常能用', async () => {
+  const deny = () => { throw new Error('denied'); };
+  const p = boot({ browser: { ...newBrowser(), localStorage: { getItem: deny, setItem: deny } } });
+  p.set({ ...REAL, oldest: '4', size: '2' });
+  await p.$('del').onclick();
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 4 部。');
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 2, '同一個分頁刪過一樣要先重新整理');
 });
