@@ -1039,7 +1039,7 @@ test('A8：沒有一部影片看得出屬於哪份清單：不刪；只有個別
   p.set({ ...REAL, oldest: '2' });
   await p.$('del').onclick();
   assert.deepEqual(ids(p), []);
-  assert.match(p.status(), /^錯誤：無法確認畫面上的影片屬於這份清單/);
+  assert.match(p.status(), /^錯誤：無法確認畫面上的影片屬於這份清單.*重新整理試一次.*手動移除/);
   p.rows.forEach((r, i) => { r.data = video(i, i === 0 ? null : 'WL'); });
   await p.$('del').onclick();
   assert.deepEqual(ids(p), ['s0', 's1']);
