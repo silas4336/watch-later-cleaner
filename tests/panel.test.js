@@ -899,6 +899,16 @@ test('A4：別的分頁刪完之後，先前就開著的分頁要重新整理才
   assert.equal(c.sent.length, 1);
 });
 
+test('A4：刪完自動重新整理前先隔一下，新頁面才不會被自己剛才的紀錄擋住', async () => {
+  const browser = newBrowser();
+  const p = boot({ browser });
+  let ms;
+  p.page.location.reload = () => { ms = Date.now() - Number(browser.store.get('wlCleaner:changed:WL')); };
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.ok(ms >= 20, `只隔了 ${ms} ms`);
+});
+
 test('A4：一送出就先通知別的分頁，不等回應（分頁可能在這時被關掉）', async () => {
   const browser = newBrowser();
   const sent = new Promise((resolve) => {
@@ -947,8 +957,8 @@ test('A4：localStorage 被瀏覽器設定封鎖：單一分頁照常能用', as
 });
 
 // ---- A5：被限速時照 YouTube 說的等
-// 每批之間的等待：去掉 edit 逾時的 60 秒計時器
-const pauses = (p) => p.waits.filter((ms) => ms !== 60000);
+// 每批之間的等待：去掉 edit 逾時的 60 秒計時器，以及最後重新整理前固定隔的 50 毫秒
+const pauses = (p) => p.waits.filter((ms) => ms !== 60000 && ms !== 50);
 
 test('A5：429 帶 Retry-After（秒數）：至少等那麼久才重試，之後每批間隔也拉長', async () => {
   const p = boot({ https: [429], headers: { 1: { 'retry-after': '120' } }, reply: (ep, k) => (k === 1 ? {} : succeeded) });

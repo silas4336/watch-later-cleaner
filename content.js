@@ -561,6 +561,9 @@
       // 關掉確認框時，載入不完整的提醒會被刪除進度蓋掉，結果裡要再說一次
       + (picked.partial ? picked.partial + '。' : '');
     if (!dirtyLists.has(pid)) return say(msg);
+    // 隔一下再重新整理：新頁面的載入時間只準到 1 毫秒左右，緊接著重新整理的話，剛記下的「改過」會被新頁面當成載入之後才改的，
+    // 變成還要使用者自己再重新整理一次（真的 Chrome 實測約四分之一會這樣）
+    await new Promise((r) => setTimeout(r, 50));
     // 已經離開這份清單：不重新整理使用者現在看的頁面
     if (listId() !== pid || location.pathname !== '/playlist') return say(msg + '（已離開原本的清單，回去時請重新整理）');
     // 重新整理讓清單位置與總數歸零重算；結果訊息帶過去顯示
