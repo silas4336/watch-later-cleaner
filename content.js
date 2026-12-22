@@ -392,6 +392,18 @@
     unplayable: $('unplayable').checked,
   });
 
+  // 畫面上的影片要真的屬於正在處理的這份清單
+  const assertOwned = (rows) => {
+    const owners = rows.map((e) => e.data.navigationEndpoint?.watchEndpoint?.playlistId);
+    if (owners.some((id) => id && id !== runList)) {
+      throw new Error('畫面上還是別份清單的影片，請等頁面載入完或重新整理後再試');
+    }
+    // 個別影片（例如已失效的）可能沒有這個欄位，只要同一批裡有別部能證明是這份清單就放行；一部都證明不了就不刪
+    if (rows.length && !owners.includes(runList)) {
+      throw new Error('無法確認畫面上的影片屬於這份清單，沒有刪除任何影片。可以重新整理試一次；如果還是這樣，代表這些影片的資料不足以確認，請在 YouTube 上手動移除');
+    }
+  };
+
   async function select(f) {
     // 「排除（保留）含」只會讓影片不被刪，不算選取條件：只填它時若照樣選取，等於選中整份清單
     if (!(f.oldest || f.keep || f.watch !== 'any' || f.age || f.shorter || f.longer || f.kw.length || f.unplayable)) {
@@ -404,6 +416,9 @@
     }
     if (!app()?.resolveCommand) throw new Error('找不到 YouTube 頁面元件，請重新整理後再試');
     if (!sortItems().length) throw new Error('這頁不是可編輯的播放清單');
+    // 換排序之前就要確認：畫面還是上一份清單時，接著換成這份清單的影片會被誤認成「排序換好了」，
+    // 其實還是原本的順序（可能是最新在前），「刪除最舊 N 部」就會刪到最新的
+    assertOwned(items());
     // 只有這兩個條件看順序；其他條件不必動使用者的排序設定，認不得排序選項的介面語言也能用
     const ordered = Boolean(f.oldest || f.keep);
     const head = ordered ? await sortOldestFirst(say) : order();
@@ -423,14 +438,7 @@
     const all = nodes.filter((e) => e.data?.videoId);
     if (all.some((e) => !e.data.setVideoId)) throw new Error('這個帳號的清單版面沒有 setVideoId，無法批次移除');
     // 換頁時網址先變、影片後換。setVideoId 在不同清單之間會重複，拿舊清單的 ID 去刪新清單可能刪到別的影片
-    const owners = all.map((e) => e.data.navigationEndpoint?.watchEndpoint?.playlistId);
-    if (owners.some((id) => id && id !== runList)) {
-      throw new Error('畫面上還是別份清單的影片，請等頁面載入完或重新整理後再試');
-    }
-    // 個別影片（例如已失效的）可能沒有這個欄位，只要同一批裡有別部能證明是這份清單就放行；一部都證明不了就不刪
-    if (all.length && !owners.includes(runList)) {
-      throw new Error('無法確認畫面上的影片屬於這份清單，沒有刪除任何影片。可以重新整理試一次；如果還是這樣，代表這些影片的資料不足以確認，請在 YouTube 上手動移除');
-    }
+    assertOwned(all);
     // 載入要好幾分鐘，途中使用者可能換排序；開頭那一段順序變了就不能再當成「最舊在前」
     if ((ordered && !head.length && all.length) || !startsWith(head)) throw new Error('清單順序在載入途中變了，沒有刪除任何影片，請再試一次');
     // 還沒有資料的元件：算「最舊 N 部」時佔名額，算「保留最新 N 部」時不佔，兩邊都寧可少刪

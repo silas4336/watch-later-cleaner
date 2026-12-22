@@ -1133,6 +1133,19 @@ test('同一頁被載入兩次（使用者捲到底時 YouTube 自己也在載�
   }
 });
 
+test('剛點進另一份清單、畫面還是上一份的影片就按刪除：新清單載入進來不能當成「排序換好了」', async () => {
+  const p = boot({
+    sortIdx: 1,
+    // 換排序的指令沒生效，這時新清單的影片（最新在前）才載入進來
+    onSort: (rows) => rows.splice(0, rows.length, ...[9, 8, 7, 6, 5].map((i) => makeRow(video(i, 'OTHER')))),
+  });
+  p.page.location.search = '?list=OTHER';
+  p.set({ oldest: '2', gap: '0', dry: false, ask: false });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 0);
+  assert.equal(p.status(), '錯誤：畫面上還是別份清單的影片，請等頁面載入完或重新整理後再試');
+});
+
 // ---- 隨機情境：假的伺服器有自己的清單，回應隨機成功、遲到、部分成功、5xx／429／401、斷線或不回；
 // 途中隨機停止、切走、換排序、使用者自己移除、同一頁載入兩次、關掉分頁再開。
 // 不管怎麼組合，送出的每一部都必須是確認框當下選中的，而且照伺服器上真正的清單算也符合條件
