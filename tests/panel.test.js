@@ -36,7 +36,8 @@ class El {
   }
 }
 
-const video = (i, playlistId) => ({
+// playlistId 傳 null 是資料裡沒有這個欄位
+const video = (i, playlistId = 'WL') => ({
   ...(playlistId && { navigationEndpoint: { watchEndpoint: { videoId: `v${i}`, playlistId } } }),
   videoId: `v${i}`, setVideoId: `s${i}`,
   title: { simpleText: `title ${i}` }, shortBylineText: { runs: [{ text: 'ch' }] },
@@ -156,6 +157,9 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   const navigate = (search, pathname = '/playlist') => {
     page.location.search = search;
     page.location.pathname = pathname;
+    // 導覽完成時畫面上的影片也換成新清單的
+    const list = new URLSearchParams(search).get('list');
+    if (pathname === '/playlist') rows.forEach((r) => { if (r.data) r.data.navigationEndpoint = { watchEndpoint: { videoId: r.data.videoId, playlistId: list } }; });
     for (const fn of listeners['yt-navigate-finish'] ?? []) fn();
   };
   // 使用者自己在同一個分頁用 YouTube 的選單修改清單
@@ -1003,4 +1007,26 @@ test('A7：清單沒有載入完整：確認框和結果都要說，載入完整
     assert.equal(/清單沒有載入完整/.test(p.ctx.sessionStorage.wlCleanerMsg), continuation);
     assert.match(p.ctx.sessionStorage.wlCleanerMsg, /^完成，移除 5 部。/);
   }
+});
+
+// ---- A8：影片資料裡沒有清單 ID
+test('A8：沒有一部影片看得出屬於哪份清單：不刪；只有個別影片缺欄位時照常', async () => {
+  const p = boot();
+  p.rows.forEach((r, i) => { r.data = video(i, null); });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：無法確認畫面上的影片屬於這份清單/);
+  p.rows.forEach((r, i) => { r.data = video(i, i === 0 ? null : 'WL'); });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1']);
+});
+
+test('A8：缺欄位的影片和別份清單的影片混在一起：不刪', async () => {
+  const p = boot();
+  p.rows.forEach((r, i) => { r.data = video(i, [null, null, 'WL', 'WL', 'OLD'][i]); });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：.*別份清單/);
 });

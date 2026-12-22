@@ -397,8 +397,13 @@
     const all = nodes.filter((e) => e.data?.videoId);
     if (all.some((e) => !e.data.setVideoId)) throw new Error('這個帳號的清單版面沒有 setVideoId，無法批次移除');
     // 換頁時網址先變、影片後換。setVideoId 在不同清單之間會重複，拿舊清單的 ID 去刪新清單可能刪到別的影片
-    if (all.some((e) => (e.data.navigationEndpoint?.watchEndpoint?.playlistId ?? runList) !== runList)) {
+    const owners = all.map((e) => e.data.navigationEndpoint?.watchEndpoint?.playlistId);
+    if (owners.some((id) => id && id !== runList)) {
       throw new Error('畫面上還是別份清單的影片，請等頁面載入完或重新整理後再試');
+    }
+    // 個別影片（例如已失效的）可能沒有這個欄位，只要同一批裡有別部能證明是這份清單就放行；一部都證明不了就不刪
+    if (all.length && !owners.includes(runList)) {
+      throw new Error('無法確認畫面上的影片屬於這份清單，沒有刪除任何影片。請重新整理頁面後再試');
     }
     // 載入要好幾分鐘，途中使用者可能換排序；開頭那一段順序變了就不能再當成「最舊在前」
     if ((ordered && !head.length && all.length) || !startsWith(head)) throw new Error('清單順序在載入途中變了，沒有刪除任何影片，請再試一次');
