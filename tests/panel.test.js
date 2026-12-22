@@ -167,7 +167,9 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   // 使用者自己在同一個分頁用 YouTube 的選單修改清單
   const userEdit = (payload, body) => post(payload, async () => ({ body }));
   // waits：content.js 要求過的等待毫秒數（縮短前）
-  return { userEdit, waits, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
+  // 使用者點了頁面上的東西（例如 YouTube 自己的排序選單）
+  const pageClick = () => { for (const fn of listeners.click ?? []) fn({ isTrusted: true, target: body }); };
+  return { pageClick, userEdit, waits, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
 }
 
 test('只在播放清單頁掛上面板，面板狀態列是 aria-live', () => {
@@ -1299,4 +1301,20 @@ test('隨機情境（random）：實際送出的刪除永遠是選中的子集�
   const bad = all.flatMap((r) => r.bad);
   assert.equal(bad.length, 0, `${bad.length} 個問題，前幾個：\n${bad.slice(0, 5).join('\n')}`);
   assert.ok(all.reduce((n, r) => n + r.sends, 0) > rounds, '情境要真的跑到刪除');
+});
+
+// ---- 第六輪：排序的競態、缺欄位、登入過期
+test('換排序後只有第一部有資料、而且順序沒變：仍要確認方向，不能當成只有一部的清單', async () => {
+  // 排序指令怎麼送都沒用，清單一直是最新在前；重新載入時其他元件的資料晚一點才填進來
+  const p = boot({ sortIdx: 1, onSort: (rows) => {
+    refill(rows, [4, 3, 2, 1, 0]);
+    const later = rows.slice(1).map((r) => [r, r.data]);
+    later.forEach(([r]) => { r.data = undefined; });
+    setTimeout(() => later.forEach(([r, d]) => { r.data = d; }), 1);
+  } });
+  refill(p.rows, [4, 3, 2, 1, 0]);
+  p.set({ ...REAL, oldest: '1' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：無法確認清單是不是「最舊在前」/);
 });
