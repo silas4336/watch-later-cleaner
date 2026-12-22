@@ -583,8 +583,14 @@
   }
 
   // ---- 只在播放清單頁顯示（YouTube 是 SPA，要聽導覽事件）
+  let outlined = listId();
   const sync = () => {
     sortedHead = null;
+    // 換到別份清單時 YouTube 會重用影片元件，上一份的紅框會留在不相干的影片上，看起來像是要刪它
+    if (location.pathname === '/playlist' && listId() !== outlined) {
+      outlined = listId();
+      document.querySelectorAll(ITEM).forEach((e) => { e.style.outline = ''; });
+    }
     // 執行中離開這份清單就停下（這一批送完就停）；同一份清單內換排序不算
     if (busy && leftRun()) halt();
     if (location.pathname === '/playlist') document.body.append(host);

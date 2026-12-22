@@ -221,6 +221,19 @@ test('刪除途中換到別的清單：停下、不用新網址的清單 ID 送�
   assert.equal(p.status(), '錯誤：這個分頁打開之後，這份清單被修改過，畫面上的影片可能是舊的。請重新整理頁面再操作');
 });
 
+test('換到別份清單時清掉上一份的紅框；點進影片再回同一份清單時保留', async () => {
+  const p = boot();
+  const marked = () => p.rows.filter((r) => r.style.outline).length;
+  p.set({ oldest: '2' });
+  await p.$('prev').onclick();
+  assert.equal(marked(), 2);
+  p.navigate('?v=v0&list=WL', '/watch');
+  p.navigate('?list=WL');
+  assert.equal(marked(), 2);
+  p.navigate('?list=OTHER');
+  assert.equal(marked(), 0);
+});
+
 test('同一份清單內的導覽事件不會讓刪除停下', async () => {
   const p = boot({ onEdit: (ep, page, k) => { if (k === 1) p.navigate('?list=WL'); } });
   p.set({ oldest: '4', size: '2', gap: '0', dry: false, ask: false });
