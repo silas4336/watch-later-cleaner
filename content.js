@@ -63,8 +63,14 @@
     });
   });
 
-  // ---- 排序：隱藏的 sort 元件順序固定 0手動 1新增(新) 2新增(舊) 3熱門 4發布(新) 5發布(舊)
-  const OLDEST = 2, NEWEST = 1;
+  // ---- 排序：隱藏的 sort 元件列出所有選項（標題＋送出用的 endpoint）
+  // 用標題認選項，不用固定位置：少一個選項或順序調整時，固定位置會送出別的排序，「最舊 N 部」就會刪錯。
+  // 只收「加入清單的日期」，「發布日期（最舊）」不能算。其他語言認不得就中止：endpoint 裡有沒有不隨語言變的參數沒有驗證過，不猜
+  const ADDED = '(新增日期|加入日期|添加日期|追加日|dateadded)';
+  const OLDEST = new RegExp(`^${ADDED}\\((最舊|最旧|最早|古い順|oldest)\\)$`);
+  const NEWEST = new RegExp(`^${ADDED}\\((最新|最近|新しい順|newest)\\)$`);
+  // 全形括號、空白、大小寫的差別不算（fold 會做 NFKC 與小寫）
+  const titleIs = (re, title) => re.test(fold(title).replace(/\s/g, ''));
   const sortItems = () => $$('yt-sort-filter-sub-menu-renderer')[0]?.data?.subMenuItems ?? [];
   const order = () => items().map((e) => e.data.setVideoId);
   // 比整段順序而不是只比第一部：換成「手動」或「發布日期（最舊）」時，第一部可能剛好相同
@@ -77,12 +83,16 @@
     if (chipStale) return false;
     const titles = sortItems().map((s) => s.title);
     const chips = $$('chip-bar-view-model chip-view-model').map(text).filter((c) => titles.includes(c));
-    return chips.length === 1 && titles.indexOf(chips[0]) === OLDEST;
+    return chips.length === 1 && titleIs(OLDEST, chips[0]);
   };
   // 送出排序指令，等畫面上原本的影片資料全部換掉（只看第一部的話，新舊混在一起時就會誤以為換好了）
   async function applySort(which) {
-    const ep = sortItems()[which]?.serviceEndpoint;
-    if (!ep) throw new Error('找不到排序選項（這個清單不支援排序）');
+    const found = sortItems().filter((s) => titleIs(which, s.title));
+    const ep = found.length === 1 && found[0].serviceEndpoint;
+    if (!ep) {
+      throw new Error(`找不到「新增日期（${which === OLDEST ? '最舊' : '最新'}）」這個排序選項，沒有刪除任何影片。`
+        + '「刪除最舊」「保留最新」只支援中文、英文、日文介面，請先把 YouTube 的語言改成其中一種再試；其他條件不受影響');
+    }
     sortedHead = null;
     if (which === NEWEST) chipStale = true;
     const old = new Set(items().map((e) => e.data));
@@ -294,7 +304,9 @@
     if (dirtyLists.has(listId())) throw new Error('清單剛被修改過，請先重新整理頁面再操作');
     if (!app()?.resolveCommand) throw new Error('找不到 YouTube 頁面元件，請重新整理後再試');
     if (!sortItems().length) throw new Error('這頁不是可編輯的播放清單');
-    const head = await sortOldestFirst(say);
+    // 只有這兩個條件看順序；其他條件不必動使用者的排序設定，認不得排序選項的介面語言也能用
+    const ordered = Boolean(f.oldest || f.keep);
+    const head = ordered ? await sortOldestFirst(say) : order();
     // 只限「刪除最舊 N 部」時，最上面 N 部就夠了，不必載入整份清單
     const onlyOldest = f.oldest && !f.keep;
     const complete = await load(say, onlyOldest ? f.oldest : Infinity);
@@ -308,7 +320,7 @@
       throw new Error('畫面上還是別份清單的影片，請等頁面載入完或重新整理後再試');
     }
     // 載入要好幾分鐘，途中使用者可能換排序；開頭那一段順序變了就不能再當成「最舊在前」
-    if ((!head.length && all.length) || !startsWith(head)) throw new Error('清單順序在載入途中變了，沒有刪除任何影片，請再試一次');
+    if ((ordered && !head.length && all.length) || !startsWith(head)) throw new Error('清單順序在載入途中變了，沒有刪除任何影片，請再試一次');
     // 還沒有資料的元件：算「最舊 N 部」時佔名額，算「保留最新 N 部」時不佔，兩邊都寧可少刪
     let newer = all.length;
     const hit = nodes.filter((e, i) => e.data?.videoId && matches(info(e.data), i, i + newer--, f));
@@ -318,7 +330,7 @@
     const partial = complete ? '' : '。注意：清單沒有載入完整，結果只含已載入的部分';
     const watchedN = hit.filter((e) => info(e.data).watched > 0).length;
     say(`已載入 ${all.length} 部${onlyOldest ? '（只載入需要的部分）' : ''}，符合 ${hit.length} 部（紅框），其中有看過 ${watchedN} 部${partial}`);
-    return { hit };
+    return { hit, ordered };
   }
 
   // 確認框裡的影片標題：去掉會弄亂排版的換行與方向控制字元，太長就截短
@@ -327,11 +339,11 @@
     return `「${t.length > 50 ? t.slice(0, 50).join('') + '…' : t.join('') || '（沒有標題）'}」`;
   };
   // 列出頭尾兩部，讓人看得出是不是從想刪的那一頭開始
-  const confirmText = ({ hit }) => [
+  const confirmText = ({ hit, ordered }) => [
     `確定要從清單永久移除 ${hit.length} 部影片？此動作無法復原。`,
     '',
     ...(hit.length > 1
-      ? [`最早加入：${shortTitle(hit[0])}`, `最晚加入：${shortTitle(hit.at(-1))}`]
+      ? [`${ordered ? '最早加入' : '第一部'}：${shortTitle(hit[0])}`, `${ordered ? '最晚加入' : '最後一部'}：${shortTitle(hit.at(-1))}`]
       : [shortTitle(hit[0])]),
   ].join('\n');
 

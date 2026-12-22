@@ -631,3 +631,54 @@ test('A1：確認框列出第一部與最後一部的標題，看得出是從哪
   await p.$('del').onclick();
   assert.equal(msg.match(/title 0/g).length, 1);
 });
+
+// ---- A2：排序選項核對標題，不靠固定位置
+for (const [lang, titles] of Object.entries({
+  繁中: ['手動', '新增日期（最新）', '新增日期（最舊）', '最熱門', '發布日期（最新）', '發布日期（最舊）'],
+  '繁中（香港用詞、半形括號）': ['手動', '加入日期 (最新)', '加入日期 (最舊)', '發佈日期 (最新)', '發佈日期 (最舊)'],
+  簡中: ['手动', '添加日期（最新）', '添加日期（最早）', '最热门', '发布日期（最新）', '发布日期（最早）'],
+  英文: ['Manual', 'Date added (newest)', 'Date added (oldest)', 'Most popular', 'Date published (newest)', 'Date published (oldest)'],
+  日文: ['手動', '追加日（新しい順）', '追加日（古い順）', '人気順', '公開日（新しい順）', '公開日（古い順）'],
+})) {
+  test(`A2：${lang}介面，選項順序打亂或少一個也送對排序`, async () => {
+    const oldestTitle = titles[2];
+    for (const sortTitles of [titles, titles.slice(1), [...titles].reverse()]) {
+      const log = [];
+      const p = boot({ sortTitles, chip: titles[1], onSort: (rows, page, title) => { log.push(title); refill(rows, OLDEST); } });
+      refill(p.rows, NEWEST);
+      p.set({ ...REAL, oldest: '2' });
+      await p.$('del').onclick();
+      assert.deepEqual(log, [oldestTitle]);
+      assert.deepEqual(ids(p), ['s0', 's1']);
+    }
+  });
+}
+
+test('A2：認不得的介面語言、缺少該選項、或有兩個都像：報錯，不送排序也不刪', async () => {
+  for (const sortTitles of [
+    ['수동', '추가된 날짜(최신순)', '추가된 날짜(오래된순)', '인기순'],
+    ['手動', '新增日期（最新）', '發布日期（最舊）'],
+    ['手動', '新增日期（最新）', '新增日期（最舊）', '新增日期 (最舊)'],
+    ['手動', '新增日期（最新）', undefined],
+  ]) {
+    const log = [];
+    // 沒有 chip 的版面，和 chip 剛好是第三個選項的版面都要擋
+    for (const chip of [null, sortTitles[2]]) {
+      if (chip === '新增日期（最舊）') continue;
+      const p = boot({ sortTitles, chip, onSort: sorter(log) });
+      refill(p.rows, NEWEST);
+      p.set({ ...REAL, oldest: '2' });
+      await p.$('del').onclick();
+      assert.deepEqual([ids(p), log], [[], []]);
+      assert.match(p.status(), /^錯誤：找不到「新增日期（最舊）」.*語言/);
+    }
+  }
+});
+
+test('A2：只用內容條件時和順序無關：認不得排序選項的語言也能用，而且不改清單排序', async () => {
+  const log = [];
+  const p = boot({ sortIdx: 0, sortTitles: ['수동', '추가된 날짜(최신순)', '추가된 날짜(오래된순)'], onSort: sorter(log) });
+  p.set({ ...REAL, kw: 'title 3' });
+  await p.$('del').onclick();
+  assert.deepEqual([ids(p), log], [['s3'], []]);
+});
