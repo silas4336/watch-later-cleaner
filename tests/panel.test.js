@@ -1146,6 +1146,26 @@ test('剛點進另一份清單、畫面還是上一份的影片就按刪除：�
   assert.equal(p.status(), '錯誤：畫面上還是別份清單的影片，請等頁面載入完或重新整理後再試');
 });
 
+test('第一次沒收到結果、重試得到明確的失敗後按停止：仍要說那幾部可能已經移除', async () => {
+  const p = boot({
+    noReply: [1],
+    // 其實第一次就刪掉了，重試時影片已經不在，伺服器回失敗
+    reply: () => ({ status: 'STATUS_FAILED' }),
+    onEdit: (ep, page, k) => { if (k === 2) p.$('stop').onclick(); },
+  });
+  p.set({ oldest: '2', gap: '0', dry: false, ask: false });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 2);
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '已停止，移除 0 部。另有 2 部已送出但沒有收到結果，可能也移除了，請以清單上方的總數為準。');
+});
+
+test('一直沒收到結果、最後放棄：錯誤訊息要說那幾部可能已經移除', async () => {
+  const p = boot({ noReply: [1], reply: () => ({ status: 'STATUS_FAILED' }), fast: true });
+  p.set({ oldest: '2', gap: '0', dry: false, ask: false });
+  await p.$('del').onclick();
+  assert.match(p.status(), /^錯誤：連續失敗，已停止。已移除 0 部。另有 2 部已送出但沒有收到結果/);
+});
+
 // ---- 隨機情境：假的伺服器有自己的清單，回應隨機成功、遲到、部分成功、5xx／429／401、斷線或不回；
 // 途中隨機停止、切走、換排序、使用者自己移除、同一頁載入兩次、關掉分頁再開。
 // 不管怎麼組合，送出的每一部都必須是確認框當下選中的，而且照伺服器上真正的清單算也符合條件

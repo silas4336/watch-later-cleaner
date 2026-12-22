@@ -519,8 +519,12 @@
     // 清單 ID 在開始時固定：中途換到別的清單（YouTube 是 SPA）時，不能拿新網址的 ID 送出這份清單的 setVideoId
     const pid = runList;
     // pace：目前的每批間隔，被限速（429）之後拉長，這次執行都不再縮回去
-    // unknown：最後送出、沒有收到結果的那一批 ID，停止時要講清楚，不能只說「移除 0 部」
+    // unknown：送出後沒有收到結果的那一批 ID，停止或放棄時要講清楚，不能只說「移除 0 部」
     let unknown = [];
+    const lostNote = () => {
+      const lost = unknown.filter((id) => !isGone(pid, id)).length;
+      return lost ? `另有 ${lost} 部已送出但沒有收到結果，可能也移除了，請以清單上方的總數為準。` : '';
+    };
     let done = 0, pace = gapMs, delay = gapMs, retry = 0;
     for (let i = 0; i < hit.length && !stop; ) {
       // 網址可能先換了、導覽事件還沒到：每批送出前再確認一次還在原本的清單
@@ -537,7 +541,9 @@
       const res = left.length ? await edit(pid, left) : { status: 'STATUS_SUCCEEDED' };
       // 沒有收到結果（逾時、回應不是 JSON）時伺服器可能已經刪了，一樣要重新整理才能再選
       if (!res.status) markDirty(pid);
-      unknown = res.status ? [] : left;
+      // 沒有結果的那次之後，重試得到明確的失敗也不能證明那次沒刪到（影片已經不在時，重試本來就會失敗），要成功才算有結果
+      if (!res.status) unknown = left;
+      else if (res.status === 'STATUS_SUCCEEDED') unknown = [];
       if (res.unsure) {
         throw new Error(`無法確認這一批 ${left.length} 部的結果（可能已經移除），已停止。之前已移除 ${done} 部。請重新整理頁面，用上方總數核對`);
       }
@@ -556,12 +562,12 @@
       } else {
         // 退避後重試同一批，太久就放棄
         const next = backoff(retry);
-        if (next === null) throw new Error(`連續失敗，已停止。已移除 ${done} 部。最後回應：${JSON.stringify(res)}`);
+        if (next === null) throw new Error(`連續失敗，已停止。已移除 ${done} 部。${lostNote()}最後回應：${JSON.stringify(res)}`);
         retry = next;
         if (res.http === 429) pace = Math.max(pace, Math.min(Math.max(pace * 2, 10000), 60000));
         // YouTube 要求等更久就照它的；要等超過一小時就不掛著等
         if (res.retryAfterMs > MAX_GAP * 1000) {
-          throw new Error(`YouTube 要求等 ${Math.ceil(res.retryAfterMs / 60000)} 分鐘再試，已停止。已移除 ${done} 部。請之後重新整理頁面再繼續`);
+          throw new Error(`YouTube 要求等 ${Math.ceil(res.retryAfterMs / 60000)} 分鐘再試，已停止。已移除 ${done} 部。${lostNote()}請之後重新整理頁面再繼續`);
         }
         delay = Math.max(pace, retry, res.retryAfterMs ?? 0);
         say(`這批失敗（${JSON.stringify(res)}），${Math.ceil(delay / 1000)} 秒後重試… 已移除 ${done} / ${hit.length}`);
@@ -569,10 +575,9 @@
       if (i < hit.length && !stop) await pause(delay);
     }
     // 退避途中才收到遲到的成功，接著就按了停止：算進已移除
-    const lost = unknown.filter((id) => !isGone(pid, id)).length;
-    done += unknown.length - lost;
+    done += unknown.filter((id) => isGone(pid, id)).length;
     const msg = `${stop ? '已停止' : '完成'}，${dry ? '模擬' : '移除'} ${done} 部。`
-      + (lost ? `另有 ${lost} 部已送出但沒有收到結果，可能也移除了，請以清單上方的總數為準。` : '')
+      + lostNote()
       // 關掉確認框時，載入不完整的提醒會被刪除進度蓋掉，結果裡要再說一次
       + (picked.partial ? picked.partial + '。' : '');
     if (!dirtyLists.has(pid)) return say(msg);
