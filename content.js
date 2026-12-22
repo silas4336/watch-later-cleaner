@@ -408,10 +408,10 @@
     all.forEach((e) => { e.style.outline = ''; });
     hit.forEach((e) => { e.style.outline = '3px solid #e74c3c'; });
     // 載入逾時或中途停止時，結果只含已載入的部分，要講清楚，免得以為整份清單都檢查過了
-    const partial = complete ? '' : '。注意：清單沒有載入完整，結果只含已載入的部分';
+    const partial = complete ? '' : '注意：清單沒有載入完整，結果只含已載入的部分';
     const watchedN = hit.filter((e) => info(e.data).watched > 0).length;
-    say(`已載入 ${all.length} 部${onlyOldest ? '（只載入需要的部分）' : ''}，符合 ${hit.length} 部（紅框），其中有看過 ${watchedN} 部${partial}`);
-    return { hit, ordered };
+    say(`已載入 ${all.length} 部${onlyOldest ? '（只載入需要的部分）' : ''}，符合 ${hit.length} 部（紅框），其中有看過 ${watchedN} 部${partial && '。' + partial}`);
+    return { hit, ordered, partial };
   }
 
   // 確認框裡的影片標題：去掉會弄亂排版的換行與方向控制字元，太長就截短
@@ -420,12 +420,13 @@
     return `「${t.length > 50 ? t.slice(0, 50).join('') + '…' : t.join('') || '（沒有標題）'}」`;
   };
   // 列出頭尾兩部，讓人看得出是不是從想刪的那一頭開始
-  const confirmText = ({ hit, ordered }) => [
+  const confirmText = ({ hit, ordered, partial }) => [
     `確定要從清單永久移除 ${hit.length} 部影片？此動作無法復原。`,
     '',
     ...(hit.length > 1
       ? [`${ordered ? '最早加入' : '第一部'}：${shortTitle(hit[0])}`, `${ordered ? '最晚加入' : '最後一部'}：${shortTitle(hit.at(-1))}`]
       : [shortTitle(hit[0])]),
+    ...(partial ? ['', partial + '。'] : []),
   ].join('\n');
 
   const run = (fn) => async () => {
@@ -532,7 +533,9 @@
     const lost = unknown.filter((id) => !isGone(pid, id)).length;
     done += unknown.length - lost;
     const msg = `${stop ? '已停止' : '完成'}，${dry ? '模擬' : '移除'} ${done} 部。`
-      + (lost ? `另有 ${lost} 部已送出但沒有收到結果，可能也移除了，請以清單上方的總數為準。` : '');
+      + (lost ? `另有 ${lost} 部已送出但沒有收到結果，可能也移除了，請以清單上方的總數為準。` : '')
+      // 關掉確認框時，載入不完整的提醒會被刪除進度蓋掉，結果裡要再說一次
+      + (picked.partial ? picked.partial + '。' : '');
     if (!dirtyLists.has(pid)) return say(msg);
     // 已經離開這份清單：不重新整理使用者現在看的頁面
     if (listId() !== pid || location.pathname !== '/playlist') return say(msg + '（已離開原本的清單，回去時請重新整理）');

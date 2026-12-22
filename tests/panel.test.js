@@ -444,7 +444,7 @@ test('以模擬開始，載入途中取消勾選模擬：這次仍是模擬', as
   p.set({ gap: '0', watch: 'unseen' });
   await p.$('del').onclick();
   assert.deepEqual(ids(p), []);
-  assert.equal(p.status(), '完成，模擬 5 部。');
+  assert.equal(p.status(), '完成，模擬 5 部。注意：清單沒有載入完整，結果只含已載入的部分。');
 });
 
 test('以「刪除前確認」開始，載入途中取消勾選：這次仍要確認', async () => {
@@ -989,4 +989,18 @@ test('A6：逾時後才收到成功、接著在退避途中按停止：算進已
   await p.$('del').onclick();
   assert.equal(p.sent.length, 1);
   assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '已停止，移除 2 部。');
+});
+
+// ---- A7：清單沒有載入完整
+test('A7：清單沒有載入完整：確認框和結果都要說，載入完整時不說', async () => {
+  for (const continuation of [true, false]) {
+    let msg;
+    const p = boot({ continuation });
+    p.ctx.confirm = (m) => { msg = m; return true; };
+    p.set({ gap: '0', dry: false, watch: 'unseen' });
+    await p.$('del').onclick();
+    assert.equal(/清單沒有載入完整/.test(msg), continuation);
+    assert.equal(/清單沒有載入完整/.test(p.ctx.sessionStorage.wlCleanerMsg), continuation);
+    assert.match(p.ctx.sessionStorage.wlCleanerMsg, /^完成，移除 5 部。/);
+  }
 });
