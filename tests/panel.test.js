@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const zlib = require('node:zlib');
 
 const src = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
 
@@ -47,8 +48,27 @@ const makeRow = (data, inHiddenPage = false) => Object.assign(new El('ytd-playli
 // 開一個新的「頁面」：n 部影片、指定每次 edit_playlist 的回應、可選的載入下一頁元件
 // sortIdx：隱藏的排序資料說目前選的是第幾項（可能過期）；chip：畫面上的排序標籤，null 是沒有 chip 的舊版面
 const SORT_TITLES = ['手動', '新增日期（最新）', '新增日期（最舊）', '最熱門', '發布日期（最新）', '發布日期（最舊）'];
-function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], hasApp = true } = {}) {
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, how = 'request', hasApp = true } = {}) {
   // onSort／onLoad：模擬 YouTube 換排序、載入下一頁時怎麼改 rows；noReply：第幾次 edit_playlist 沒有回應
+  // reply(ep, k)：第 k 次 edit_playlist 的回應內容（可以是 Promise）；how：頁面用哪種寫法呼叫 fetch
+  const seenByServer = [], fetchErrors = [], replies = [];
+  const EDIT_URL = 'https://www.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false&reply=';
+  // 像 YouTube 一樣用頁面上的 fetch 送出；answer 傳回回應內容與 HTTP 狀態
+  const post = (payload, answer) => {
+    const url = EDIT_URL + (replies.push(answer) - 1), json = JSON.stringify(payload);
+    if (how === 'string') return ctx.fetch(url, { method: 'POST', body: json });
+    if (how === 'bytes') return ctx.fetch(url, { method: 'POST', body: new TextEncoder().encode(json) });
+    const body = { request: json, gzip: zlib.gzipSync(json), garbage: '???' }[how];
+    return ctx.fetch(new Request(url, { method: 'POST', body }));
+  };
+  // 假的 YouTube 伺服器
+  const server = async (input, init) => {
+    const req = new Request(input, init);
+    const raw = Buffer.from(await req.arrayBuffer());
+    if (how !== 'garbage') seenByServer.push(JSON.parse(how === 'gzip' ? zlib.gunzipSync(raw) : raw));
+    const { body, status = 200 } = await replies[new URL(req.url).searchParams.get('reply')]();
+    return new Response(JSON.stringify(body), { status });
+  };
   const sent = [];
   const listeners = {};
   const rows = Array.from({ length: n }, (_, i) => makeRow(video(i)));
@@ -66,8 +86,12 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
       if (!cmd.playlistEditEndpoint) return onSort(rows, page, sortTitles[cmd.sortTo]);
       sent.push(cmd.playlistEditEndpoint);
       onEdit(cmd.playlistEditEndpoint, page, sent.length);
-      if (noReply.includes(sent.length)) return;
-      ctx.fetch({ url: 'https://www.youtube.com/youtubei/v1/browse/edit_playlist' });
+      const k = sent.length;
+      post(cmd.playlistEditEndpoint, async () => {
+        if (noReply.includes(k)) return new Promise(() => {});
+        const status = https.shift() ?? 200;
+        return { status, body: reply ? await reply(cmd.playlistEditEndpoint, k) : { status: statuses.shift() ?? 'STATUS_SUCCEEDED' } };
+      }).catch((e) => fetchErrors.push(e));
     },
   };
   const document = {
@@ -93,11 +117,12 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     confirm: () => true,
     console,
     URLSearchParams,
-    // 長的等待（載入逾時 30 秒、edit 逾時 60 秒）縮短成幾毫秒；退避 5 秒照真的等，才測得出停止有沒有立刻醒來
-    setTimeout: (fn, ms) => setTimeout(fn, ms >= 10000 ? 5 : ms),
+    Request, Response, ReadableStream, DecompressionStream,
+    // 長的等待縮短：edit 逾時 60 秒變 100 毫秒（回應都在這之前到才算準時），其他（載入逾時 30 秒等）變幾毫秒；退避 5 秒照真的等，才測得出停止有沒有立刻醒來
+    setTimeout: (fn, ms) => setTimeout(fn, ms === 60000 ? 100 : ms >= 10000 ? 5 : ms),
     clearTimeout,
     MutationObserver: class { observe() {} disconnect() {} },
-    fetch: async () => ({ status: https.shift() ?? 200, clone: () => ({ json: async () => ({ status: statuses.shift() ?? 'STATUS_SUCCEEDED' }) }) }),
+    fetch: server,
   });
   ctx.window = ctx;
   vm.runInContext(src, ctx);
@@ -113,7 +138,9 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     page.location.pathname = pathname;
     for (const fn of listeners['yt-navigate-finish'] ?? []) fn();
   };
-  return { $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
+  // 使用者自己在同一個分頁用 YouTube 的選單修改清單
+  const userEdit = (payload, body) => post(payload, async () => ({ body }));
+  return { userEdit, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
 }
 
 test('只在播放清單頁掛上面板，面板狀態列是 aria-live', () => {
@@ -681,4 +708,119 @@ test('A2：只用內容條件時和順序無關：認不得排序選項的語言
   p.set({ ...REAL, kw: 'title 3' });
   await p.$('del').onclick();
   assert.deepEqual([ids(p), log], [['s3'], []]);
+});
+
+// ---- A3：edit_playlist 的回應用請求內容對應，不用先進先出
+const reqIds = (e) => e.actions.map((a) => a.setVideoId).join();
+const succeeded = { status: 'STATUS_SUCCEEDED' }, failed = { status: 'STATUS_FAILED' };
+
+test('A3：第一次逾時、重試時才收到遲到的成功回應：不重送、不錯位，後面的批次照常判斷', async () => {
+  const replies = [];
+  const p = boot({ reply: (ep, k) => new Promise((r) => {
+    replies.push(r);
+    // 第一批的回應在逾時之後（退避途中）才到
+    if (k === 1) setTimeout(() => r(succeeded), 200); else r(k === 2 ? failed : succeeded);
+  }) });
+  p.set({ ...REAL, oldest: '4', size: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(p.sent.map(reqIds), ['s0,s1', 's2,s3', 's2,s3'], '第一批不重送；第二批失敗要重試');
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 4 部。');
+});
+
+test('A3：遲到的失敗回應不會算到重試的那一次頭上', async () => {
+  let late;
+  const p = boot({ reply: (ep, k) => new Promise((r) => {
+    if (k === 1) { late = r; return; }
+    late(failed);
+    setTimeout(() => r(succeeded), 20);
+  }) });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 2);
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 2 部。');
+});
+
+test('A3：使用者同時自己移除或儲存影片：那個回應不會被當成這一批的結果', async () => {
+  const p = boot({
+    reply: (ep, k) => new Promise((r) => setTimeout(() => r(k === 1 ? failed : succeeded), 30)),
+    onEdit: (ep, page, k) => {
+      if (k !== 1) return;
+      p.userEdit({ playlistId: 'WL', actions: [{ action: 'ACTION_ADD_VIDEO', addedVideoId: 'zz' }] }, succeeded);
+      p.userEdit({ playlistId: 'PL9', actions: [{ action: 'ACTION_REMOVE_VIDEO', setVideoId: 's0' }] }, succeeded);
+    },
+  });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 2, '自己的那一批其實失敗了，要重試');
+  assert.deepEqual(p.sent.map(reqIds), ['s0,s1', 's0,s1']);
+});
+
+test('A3：執行中使用者自己移除了還沒輪到的影片：後面的批次不再送那一部', async () => {
+  const p = boot({ onEdit: (ep, page, k) => {
+    if (k === 1) return p.userEdit({ playlistId: 'WL', actions: [{ action: 'ACTION_REMOVE_VIDEO', setVideoId: 's2' }] }, succeeded);
+  }, reply: () => new Promise((r) => setTimeout(() => r(succeeded), 20)) });
+  p.set({ ...REAL, oldest: '4', size: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(p.sent.map(reqIds), ['s0,s1', 's3']);
+});
+
+test('A3：使用者自己在這份清單移除影片後，要先重新整理才能再選（載入下一頁會跳過影片）', async () => {
+  const p = boot();
+  await p.userEdit({ playlistId: 'WL', actions: [{ action: 'ACTION_REMOVE_VIDEO', setVideoId: 's0' }] }, succeeded);
+  p.set({ ...REAL, oldest: '1' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 0);
+  assert.match(p.status(), /^錯誤：清單剛被修改過/);
+});
+
+test('A3：各種送法（Request、字串、位元組、gzip）都讀得到請求內容，也不影響 YouTube 自己讀請求與回應', async () => {
+  for (const how of ['request', 'string', 'bytes', 'gzip']) {
+    const p = boot({ how });
+    p.set({ ...REAL, oldest: '1' });
+    await p.$('del').onclick();
+    assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 1 部。', how);
+    assert.equal(p.seenByServer.length, 1);
+    assert.equal(p.seenByServer[0].actions[0].setVideoId, 's0');
+  }
+  const p = boot();
+  const r = await p.userEdit({ playlistId: 'X', actions: [] }, { status: 'STATUS_SUCCEEDED', more: 1 });
+  assert.equal((await r.json()).more, 1);
+});
+
+test('A3：請求內容讀不出來、對不上回應：停下來說清楚，不猜成功也不重送', async () => {
+  const p = boot({ how: 'garbage' });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 1);
+  assert.match(p.status(), /^錯誤：.*無法確認.*重新整理/);
+  await p.$('del').onclick();
+  assert.match(p.status(), /^錯誤：清單剛被修改過/);
+});
+
+test('A3：網路斷線時馬上知道失敗，YouTube 那邊照樣收到原本的錯誤', async () => {
+  const p = boot({ reply: (ep, k) => (k === 1 ? Promise.reject(new TypeError('Failed to fetch')) : succeeded) });
+  p.set({ ...REAL, oldest: '1' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 2);
+  assert.equal(p.fetchErrors.length, 1);
+});
+
+test('A3：完全攔不到請求（YouTube 改用別的方式送）：不當成功，也不一直重送同一批', async () => {
+  const p = boot();
+  p.set({ ...REAL, oldest: '4', size: '2' });
+  p.ctx.document.querySelector('ytd-app').resolveCommand = (cmd) => p.sent.push(cmd.playlistEditEndpoint);
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 1);
+  assert.match(p.status(), /^錯誤：無法確認/);
+});
+
+test('A3：載入途中使用者自己移除影片：位置不準了，不刪', async () => {
+  const p = boot({ continuation: true, onLoad: (rows) => {
+    p.userEdit({ playlistId: 'WL', actions: [{ action: 'ACTION_REMOVE_VIDEO', setVideoId: 's0' }] }, succeeded);
+    setTimeout(() => rows.push(makeRow(video(6))), 1);
+  } });
+  p.set({ ...REAL, oldest: '6' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：清單在載入途中被修改過/);
 });

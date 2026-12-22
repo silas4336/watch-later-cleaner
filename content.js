@@ -42,24 +42,75 @@
   });
 
   // ---- edit_playlist 回應：resolveCommand 不回傳結果，只好從 fetch 讀回應確認 STATUS_SUCCEEDED
-  const waiters = [];
+  // 回應用請求內容（清單 ID＋setVideoId）對應，不用先進先出：逾時後才到的回應、使用者自己在選單移除或儲存影片，
+  // 都打同一個網址，照順序配對會把別人的成功當成這一批的成功
+  const EDIT_API = '/youtubei/v1/browse/edit_playlist';
+  // 已確認移除的 setVideoId，依清單分開（不同清單的 setVideoId 會重複）
+  const gone = new Map();
+  const isGone = (pid, id) => gone.get(pid)?.has(id) ?? false;
+  const keyOf = (ids) => [...ids].sort().join();
+  // 正在等回應的那一批，同時最多一批
+  let waiter = null;
+  // 讀請求內容。第一個 await 之前就要 clone 完，送出後原本的請求就讀不到了
+  async function readEdit([input, init]) {
+    const raw = init?.body ?? input.clone();
+    // 串流讀了就沒了，會害 YouTube 自己的請求送不出去
+    if (raw instanceof ReadableStream) throw new Error('請求內容是串流，不能讀');
+    const buf = await (typeof raw.arrayBuffer === 'function' ? raw : new Response(raw)).arrayBuffer();
+    const [b0, b1] = new Uint8Array(buf);
+    const gzip = b0 === 0x1f && b1 === 0x8b;
+    const req = await (gzip ? new Response(new Response(buf).body.pipeThrough(new DecompressionStream('gzip'))) : new Response(buf)).json();
+    if (!Array.isArray(req?.actions)) throw new Error('請求內容沒有 actions');
+    return req;
+  }
+  // w 是送出當下在等的那一批：重試的內容和第一次一樣，要靠它分出是哪一次的回應
+  async function track(w, reading, sending) {
+    const replied = sending.then(
+      (r) => r.clone().json().then((j) => ({ http: r.status, status: j?.status }), () => ({ http: r.status })),
+      (e) => ({ network: String(e?.message ?? e) }),
+    );
+    let req;
+    try {
+      req = await reading;
+    } catch (e) {
+      console.warn('[WL cleaner] 讀不到 edit_playlist 的請求內容，無法對應回應', e);
+      w?.settle({ unsure: true });
+      return;
+    }
+    const { playlistId: pid, actions } = req;
+    const removed = actions.filter((x) => x.action === 'ACTION_REMOVE_VIDEO' && x.setVideoId).map((x) => x.setVideoId);
+    const ours = w && !w.seen && w.pid === pid && removed.length === actions.length && w.key === keyOf(removed);
+    if (ours) w.seen = true;
+    // 移除或搬動過影片，這一頁的位置就不準了，不能再拿來選。使用者自己改的一送出就算，不等結果；單純加入影片不影響
+    const moved = actions.some((x) => x.action !== 'ACTION_ADD_VIDEO');
+    if (moved && !ours) dirtyLists.add(pid);
+    const res = await replied;
+    if (res.status === 'STATUS_SUCCEEDED') {
+      if (!gone.has(pid)) gone.set(pid, new Set());
+      removed.forEach((id) => gone.get(pid).add(id));
+    }
+    if (moved && (res.status === 'STATUS_SUCCEEDED' || !res.status)) dirtyLists.add(pid);
+    if (ours) w.settle(res);
+  }
   const origFetch = window.fetch;
   window.fetch = async function (...a) {
-    const r = await origFetch.apply(this, a);
-    if (waiters.length && String(a[0]?.url ?? a[0]).includes('/youtubei/v1/browse/edit_playlist')) {
-      const w = waiters.shift();
-      r.clone().json().then((j) => w({ http: r.status, status: j.status }), () => w({ http: r.status }));
-    }
-    return r;
+    if (!String(a[0]?.url ?? a[0]).includes(EDIT_API)) return origFetch.apply(this, a);
+    const w = waiter, reading = readEdit(a);
+    const sending = origFetch.apply(this, a);
+    track(w, reading, sending).catch((e) => console.error('[WL cleaner]', e));
+    return sending;
   };
-  const edit = (playlistEditEndpoint) => new Promise((resolve) => {
-    const w = (res) => { clearTimeout(t); resolve(res); };
-    // 逾時要把自己從佇列拿掉，否則下一批的回應會被這個過期的 waiter 吃掉，之後每批都錯位逾時
-    const t = setTimeout(() => { const k = waiters.indexOf(w); if (k >= 0) waiters.splice(k, 1); resolve({ timeout: true }); }, 60000);
-    waiters.push(w);
+  // 回傳 { http, status }；逾時是 timeout、斷線是 network；連請求都對不上是 unsure（不能當成功，也不能重送）
+  const edit = (pid, ids) => new Promise((resolve) => {
+    const w = {
+      pid, key: keyOf(ids), seen: false,
+      settle(res) { clearTimeout(t); if (waiter === w) waiter = null; resolve(res); },
+    };
+    const t = setTimeout(() => w.settle(w.seen ? { timeout: true } : { unsure: true }), 60000);
+    waiter = w;
     app().resolveCommand({
-      commandMetadata: { webCommandMetadata: { sendPost: true, apiUrl: '/youtubei/v1/browse/edit_playlist' } },
-      playlistEditEndpoint,
+      commandMetadata: { webCommandMetadata: { sendPost: true, apiUrl: EDIT_API } },
+      playlistEditEndpoint: { playlistId: pid, actions: ids.map((setVideoId) => ({ setVideoId, action: 'ACTION_REMOVE_VIDEO' })) },
     });
   });
 
@@ -310,6 +361,8 @@
     // 只限「刪除最舊 N 部」時，最上面 N 部就夠了，不必載入整份清單
     const onlyOldest = f.oldest && !f.keep;
     const complete = await load(say, onlyOldest ? f.oldest : Infinity);
+    // 載入途中使用者自己移除或搬動了影片：下一頁會跳過影片，位置已經不準
+    if (dirtyLists.has(runList)) throw new Error('清單在載入途中被修改過，沒有刪除任何影片。請重新整理頁面再操作');
     // 載入途中切走：畫面上已經是別的清單的影片，不能拿來算
     if (leftRun()) throw new Error('已離開原本的清單，沒有刪除任何影片');
     const nodes = $$(ITEM);
@@ -402,12 +455,14 @@
         say(`模擬 ${done} / ${hit.length}`);
         continue;
       }
-      const res = await edit({
-        playlistId: pid,
-        actions: ids.slice(i, i + size).map((setVideoId) => ({ setVideoId, action: 'ACTION_REMOVE_VIDEO' })),
-      });
+      // 已確認移除的不再送：上一次逾時、之後才收到成功，或使用者自己移除了
+      const left = ids.slice(i, i + size).filter((id) => !isGone(pid, id));
+      const res = left.length ? await edit(pid, left) : { status: 'STATUS_SUCCEEDED' };
       // 沒有收到結果（逾時、回應不是 JSON）時伺服器可能已經刪了，一樣要重新整理才能再選
       if (!res.status) dirtyLists.add(pid);
+      if (res.unsure) {
+        throw new Error(`無法確認這一批 ${left.length} 部的結果（可能已經移除），已停止。之前已移除 ${done} 部。請重新整理頁面，用上方總數核對`);
+      }
       if (res.status === 'STATUS_SUCCEEDED') {
         dirtyLists.add(pid);
         chunk.forEach((e) => e.remove());
