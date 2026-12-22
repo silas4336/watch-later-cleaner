@@ -45,13 +45,16 @@ const video = (i, playlistId) => ({
 const makeRow = (data, inHiddenPage = false) => Object.assign(new El('ytd-playlist-video-renderer'), { data, isConnected: true, inHiddenPage });
 
 // 開一個新的「頁面」：n 部影片、指定每次 edit_playlist 的回應、可選的載入下一頁元件
-function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, onSort = () => {}, onLoad = () => {}, noReply = [], hasApp = true } = {}) {
+// sortIdx：隱藏的排序資料說目前選的是第幾項（可能過期）；chip：畫面上的排序標籤，null 是沒有 chip 的舊版面
+const SORT_TITLES = ['手動', '新增日期（最新）', '新增日期（最舊）', '最熱門', '發布日期（最新）', '發布日期（最舊）'];
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], hasApp = true } = {}) {
   // onSort／onLoad：模擬 YouTube 換排序、載入下一頁時怎麼改 rows；noReply：第幾次 edit_playlist 沒有回應
   const sent = [];
   const listeners = {};
   const rows = Array.from({ length: n }, (_, i) => makeRow(video(i)));
   const body = new El('body');
-  const sort = { data: { subMenuItems: ['手動', '新增(新)', '新增(舊)'].map((title, i) => ({ title, selected: i === sortIdx, serviceEndpoint: { sortTo: i } })) }, closest: () => null };
+  const chips = [chip].flat().filter(Boolean).map((t) => Object.assign(new El('chip-view-model'), { textContent: t }));
+  const sort = { data: { subMenuItems: sortTitles.map((title, i) => ({ title, selected: i === sortIdx, serviceEndpoint: { sortTo: i } })) }, closest: () => null };
   const next = { data: { continuationEndpoint: { loadMore: true } }, closest: () => null };
   const page = {
     location: { search: '?list=WL', pathname: '/playlist', reloaded: 0, reload() { this.reloaded++; } },
@@ -60,7 +63,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     resolveCommand(cmd) {
       // 換排序與載入下一頁預設什麼都不做，模擬逾時
       if (cmd.loadMore) return onLoad(rows, page);
-      if (!cmd.playlistEditEndpoint) return onSort(rows, page);
+      if (!cmd.playlistEditEndpoint) return onSort(rows, page, sortTitles[cmd.sortTo]);
       sent.push(cmd.playlistEditEndpoint);
       onEdit(cmd.playlistEditEndpoint, page, sent.length);
       if (noReply.includes(sent.length)) return;
@@ -76,6 +79,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     querySelectorAll(sel) {
       if (sel === 'ytd-playlist-video-renderer') return rows.filter((r) => !r.removed);
       if (sel === 'yt-sort-filter-sub-menu-renderer') return [sort];
+      if (sel === 'chip-bar-view-model chip-view-model') return chips;
       if (sel === 'ytd-continuation-item-renderer') return continuation ? [next] : [];
       return [];
     },
@@ -109,7 +113,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     page.location.pathname = pathname;
     for (const fn of listeners['yt-navigate-finish'] ?? []) fn();
   };
-  return { $, set, sent, rows, page, ctx, navigate, status: () => $('st').textContent };
+  return { $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
 }
 
 test('只在播放清單頁掛上面板，面板狀態列是 aria-live', () => {
@@ -349,6 +353,7 @@ test('換排序途中舊清單先清空：等新清單出現才算換好', async
     rows.length = 0;
     setTimeout(() => refill(rows, [0, 1, 2, 3, 4]), 1);
   } });
+  refill(p.rows, [4, 3, 2, 1, 0]);
   p.set({ ...REAL, oldest: '2' });
   await p.$('del').onclick();
   assert.deepEqual(ids(p), ['s0', 's1']);
@@ -526,4 +531,103 @@ test('刪除確認框按取消：不送出，狀態列說明已取消', async ()
   assert.deepEqual(ids(p), []);
   assert.equal(p.page.location.reloaded, 0);
   assert.equal(p.status(), '已取消，沒有刪除任何影片。');
+});
+
+// ---- 2026-12-22：排序方向只信得過看得到的證據
+const NEWEST = [4, 3, 2, 1, 0], OLDEST = [0, 1, 2, 3, 4];
+// 照送出的排序選項換掉整份清單（真的有效的排序指令）
+const sorter = (log = []) => (rows, page, title) => {
+  log.push(title);
+  refill(rows, title === '新增日期（最舊）' ? OLDEST : NEWEST);
+};
+
+test('A1：隱藏資料的 selected 過期（說是最舊在前，畫面其實是最新在前）、也沒有 chip：不能刪到最新的 N 部', async () => {
+  const p = boot({ chip: null, onSort: sorter() });
+  refill(p.rows, NEWEST);
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1']);
+});
+
+test('A1：判斷不出目前排序、排序指令又沒有反應：中止，不照畫面順序刪', async () => {
+  const p = boot({ chip: null });
+  refill(p.rows, NEWEST);
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：.*排序/);
+});
+
+test('A1：判斷不出目前排序、其實已經是最舊在前：切到最新再切回來，第一部有跟著變才算確認', async () => {
+  const log = [];
+  const p = boot({ chip: null, onSort: sorter(log) });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(log, ['新增日期（最舊）', '新增日期（最新）', '新增日期（最舊）']);
+  assert.deepEqual(ids(p), ['s0', 's1']);
+});
+
+test('A1：清單有重新載入但不管怎麼切順序都不變：確認不了方向，中止', async () => {
+  // 送出排序後元件換新、內容順序不變（指令其實沒有生效），畫面是最新在前
+  const p = boot({ chip: null, onSort: (rows) => refill(rows, NEWEST) });
+  refill(p.rows, NEWEST);
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：.*確認/);
+});
+
+test('A1：確認排序時切到最新之後就失敗：就算 chip 還寫著最舊，下一次也不能信它', async () => {
+  let k = 0;
+  const p = boot({ chip: null, onSort: (rows, page, title) => { if (++k <= 2) sorter()(rows, page, title); } });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), [], '第三次排序沒有反應，畫面停在最新在前');
+  p.chips.push(Object.assign(new El('chip-view-model'), { textContent: '新增日期（最舊）' }));
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+});
+
+test('A1：切成最舊在前之後，使用者換成別的排序但第一部剛好相同：重新切換，不照新順序刪', async () => {
+  const p = boot({ sortIdx: 1, onSort: sorter() });
+  refill(p.rows, NEWEST);
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('prev').onclick();
+  refill(p.rows, [0, 4, 3, 2, 1]);
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1']);
+});
+
+test('A1：載入途中換了排序但第一部剛好相同：不刪', async () => {
+  const p = boot({ continuation: true, onLoad: (rows) => refill(rows, [0, 9, 8, 7, 6, 5, 4, 3, 2, 1]) });
+  p.set({ ...REAL, oldest: '8' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：清單順序/);
+});
+
+test('A1：排序途中新舊清單混在一起：等舊的全部換掉才開始算', async () => {
+  const p = boot({ sortIdx: 1, onSort: (rows) => {
+    rows.unshift(makeRow(video(0)));
+    setTimeout(() => refill(rows, OLDEST), 1);
+  } });
+  refill(p.rows, NEWEST);
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1']);
+});
+
+test('A1：確認框列出第一部與最後一部的標題，看得出是從哪一頭刪', async () => {
+  const p = boot();
+  let msg;
+  p.ctx.confirm = (m) => { msg = m; return false; };
+  p.set({ gap: '0', dry: false, oldest: '3' });
+  await p.$('del').onclick();
+  assert.match(msg, /3 部/);
+  assert.match(msg, /最早加入：「title 0」/);
+  assert.match(msg, /最晚加入：「title 2」/);
+  // 只選一部時不必重複列兩次
+  p.set({ oldest: '1' });
+  await p.$('del').onclick();
+  assert.equal(msg.match(/title 0/g).length, 1);
 });
