@@ -202,6 +202,9 @@
     if (knownOldest()) return order();
     const [before] = order();
     if (before === undefined) return [];
+    // 畫面還是上一份清單時，接著換成這份清單的影片會被誤認成「排序換好了」，
+    // 其實還是原本的順序（可能是最新在前），「刪除最舊 N 部」就會刪到最新的
+    assertOwned(items());
     say('切換排序為「新增日期（最舊）」…');
     await applySort(OLDEST);
     if (order()[0] === before && items().length > 1) {
@@ -416,9 +419,6 @@
     }
     if (!app()?.resolveCommand) throw new Error('找不到 YouTube 頁面元件，請重新整理後再試');
     if (!sortItems().length) throw new Error('這頁不是可編輯的播放清單');
-    // 換排序之前就要確認：畫面還是上一份清單時，接著換成這份清單的影片會被誤認成「排序換好了」，
-    // 其實還是原本的順序（可能是最新在前），「刪除最舊 N 部」就會刪到最新的
-    assertOwned(items());
     // 只有這兩個條件看順序；其他條件不必動使用者的排序設定，認不得排序選項的介面語言也能用
     const ordered = Boolean(f.oldest || f.keep);
     const head = ordered ? await sortOldestFirst(say) : order();

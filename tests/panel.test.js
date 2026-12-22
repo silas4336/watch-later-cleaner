@@ -1166,6 +1166,17 @@ test('一直沒收到結果、最後放棄：錯誤訊息要說那幾部可能�
   assert.match(p.status(), /^錯誤：連續失敗，已停止。已移除 0 部。另有 2 部已送出但沒有收到結果/);
 });
 
+test('A8：第一頁都缺清單欄位、後面載入的才看得出屬於這份清單：不必換排序時照常刪', async () => {
+  for (const cond of [{ kw: 'title 1' }, { oldest: '4' }]) {
+    let more = true;
+    const p = boot({ n: 0, continuation: () => more, onLoad: (rows) => { more = false; rows.push(makeRow(video(2)), makeRow(video(3))); } });
+    p.rows.push(makeRow(video(0, null)), makeRow(video(1, null)));
+    p.set({ ...cond, gap: '0', dry: false, ask: false });
+    await p.$('del').onclick();
+    assert.deepEqual(p.sent.flatMap((e) => e.actions.map((a) => a.setVideoId)), cond.kw ? ['s1'] : ['s0', 's1', 's2', 's3']);
+  }
+});
+
 // ---- 隨機情境：假的伺服器有自己的清單，回應隨機成功、遲到、部分成功、5xx／429／401、斷線或不回；
 // 途中隨機停止、切走、換排序、使用者自己移除、同一頁載入兩次、關掉分頁再開。
 // 不管怎麼組合，送出的每一部都必須是確認框當下選中的，而且照伺服器上真正的清單算也符合條件
