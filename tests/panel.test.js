@@ -64,10 +64,10 @@ const newBrowser = () => {
     },
   };
 };
-function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, how = 'request', hasApp = true, browser = newBrowser() } = {}) {
-  // onSort／onLoad：模擬 YouTube 換排序、載入下一頁時怎麼改 rows；noReply：第幾次 edit_playlist 沒有回應
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser() } = {}) {
+  // onSort／onLoad：模擬 YouTube 換排序、載入下一頁時怎麼改 rows；noReply：第幾次 edit_playlist 沒有回應；headers：第幾次回應帶的標頭
   // reply(ep, k)：第 k 次 edit_playlist 的回應內容（可以是 Promise）；how：頁面用哪種寫法呼叫 fetch
-  const seenByServer = [], fetchErrors = [], replies = [];
+  const seenByServer = [], fetchErrors = [], replies = [], waits = [];
   const EDIT_URL = 'https://www.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false&reply=';
   // 像 YouTube 一樣用頁面上的 fetch 送出；answer 傳回回應內容與 HTTP 狀態
   const post = (payload, answer) => {
@@ -82,8 +82,8 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     const req = new Request(input, init);
     const raw = Buffer.from(await req.arrayBuffer());
     if (how !== 'garbage') seenByServer.push(JSON.parse(how === 'gzip' ? zlib.gunzipSync(raw) : raw));
-    const { body, status = 200 } = await replies[new URL(req.url).searchParams.get('reply')]();
-    return new Response(JSON.stringify(body), { status });
+    const { body, status = 200, headers } = await replies[new URL(req.url).searchParams.get('reply')]();
+    return new Response(JSON.stringify(body), { status, headers });
   };
   const sent = [];
   const listeners = {};
@@ -106,7 +106,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
       post(cmd.playlistEditEndpoint, async () => {
         if (noReply.includes(k)) return new Promise(() => {});
         const status = https.shift() ?? 200;
-        return { status, body: reply ? await reply(cmd.playlistEditEndpoint, k) : { status: statuses.shift() ?? 'STATUS_SUCCEEDED' } };
+        return { status, headers: headers[k], body: reply ? await reply(cmd.playlistEditEndpoint, k) : { status: statuses.shift() ?? 'STATUS_SUCCEEDED' } };
       }).catch((e) => fetchErrors.push(e));
     },
   };
@@ -139,7 +139,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     URLSearchParams,
     Request, Response, ReadableStream, DecompressionStream,
     // 長的等待縮短：edit 逾時 60 秒變 100 毫秒（回應都在這之前到才算準時），其他（載入逾時 30 秒等）變幾毫秒；退避 5 秒照真的等，才測得出停止有沒有立刻醒來
-    setTimeout: (fn, ms) => setTimeout(fn, ms === 60000 ? 100 : ms >= 10000 ? 5 : ms),
+    setTimeout: (fn, ms) => waits.push(ms) && setTimeout(fn, ms === 60000 ? 100 : ms >= 10000 ? 5 : ms),
     clearTimeout,
     MutationObserver: class { observe() {} disconnect() {} },
     fetch: server,
@@ -160,7 +160,8 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   };
   // 使用者自己在同一個分頁用 YouTube 的選單修改清單
   const userEdit = (payload, body) => post(payload, async () => ({ body }));
-  return { userEdit, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
+  // waits：content.js 要求過的等待毫秒數（縮短前）
+  return { userEdit, waits, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
 }
 
 test('只在播放清單頁掛上面板，面板狀態列是 aria-live', () => {
@@ -916,4 +917,50 @@ test('A4：localStorage 被瀏覽器設定封鎖：單一分頁照常能用', as
   assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 4 部。');
   await p.$('del').onclick();
   assert.equal(p.sent.length, 2, '同一個分頁刪過一樣要先重新整理');
+});
+
+// ---- A5：被限速時照 YouTube 說的等
+// 每批之間的等待：去掉 edit 逾時的 60 秒計時器
+const pauses = (p) => p.waits.filter((ms) => ms !== 60000);
+
+test('A5：429 帶 Retry-After（秒數）：至少等那麼久才重試，之後每批間隔也拉長', async () => {
+  const p = boot({ https: [429], headers: { 1: { 'retry-after': '120' } }, reply: (ep, k) => (k === 1 ? {} : succeeded) });
+  p.set({ ...REAL, oldest: '4', size: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(p.sent.map(reqIds), ['s0,s1', 's0,s1', 's2,s3']);
+  const [first, second] = pauses(p);
+  assert.equal(first, 120000);
+  assert.ok(second >= 10000 && second <= 12000, `被限速後的間隔 ${second}`);
+});
+
+test('A5：Retry-After 是日期也看得懂；看不懂或比退避短就照一般退避', async () => {
+  for (const [value, lo, hi] of [
+    [new Date(Date.now() + 300000).toUTCString(), 290000, 300000],
+    ['soon', 10000, 10000], ['1', 10000, 10000], [new Date(0).toUTCString(), 10000, 10000],
+  ]) {
+    const p = boot({ headers: { 1: { 'retry-after': value } }, https: [429], reply: (ep, k) => (k === 1 ? {} : succeeded) });
+    p.set({ ...REAL, oldest: '1' });
+    await p.$('del').onclick();
+    const [ms] = pauses(p);
+    assert.ok(ms >= lo && ms <= hi, `${value}：等 ${ms}`);
+    assert.equal(p.sent.length, 2);
+  }
+});
+
+test('A5：要求等超過一小時：停止並說明，不掛著等', async () => {
+  const p = boot({ https: [429], headers: { 1: { 'retry-after': '7200' } }, reply: () => ({}) });
+  p.set({ ...REAL, oldest: '1' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 1);
+  assert.match(p.status(), /^錯誤：YouTube 要求等 120 分鐘/);
+});
+
+test('A5：每批間隔加隨機，只會比設定的長、最多長兩成', async () => {
+  const p = boot();
+  p.set({ ...REAL, gap: '20', oldest: '5', size: '1' });
+  await p.$('del').onclick();
+  const w = pauses(p);
+  assert.equal(w.length, 4);
+  assert.ok(w.every((ms) => ms >= 20000 && ms <= 24000), String(w));
+  assert.ok(new Set(w).size > 1);
 });

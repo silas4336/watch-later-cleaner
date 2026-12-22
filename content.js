@@ -82,10 +82,19 @@
     if (!Array.isArray(req?.actions)) throw new Error('請求內容沒有 actions');
     return req;
   }
+  // Retry-After 可以是秒數或日期；沒有或看不懂是 undefined（照一般退避）
+  const retryAfterMs = (v) => {
+    if (!v) return undefined;
+    const ms = /^\s*\d+\s*$/.test(v) ? v * 1000 : Date.parse(v) - Date.now();
+    return Number.isNaN(ms) ? undefined : Math.max(0, ms);
+  };
   // w 是送出當下在等的那一批：重試的內容和第一次一樣，要靠它分出是哪一次的回應
   async function track(w, reading, sending) {
     const replied = sending.then(
-      (r) => r.clone().json().then((j) => ({ http: r.status, status: j?.status }), () => ({ http: r.status })),
+      (r) => {
+        const res = { http: r.status, retryAfterMs: retryAfterMs(r.headers.get('retry-after')) };
+        return r.clone().json().then((j) => ({ ...res, status: j?.status }), () => res);
+      },
       (e) => ({ network: String(e?.message ?? e) }),
     );
     let req;
@@ -119,7 +128,7 @@
     track(w, reading, sending).catch((e) => console.error('[WL cleaner]', e));
     return sending;
   };
-  // 回傳 { http, status }；逾時是 timeout、斷線是 network；連請求都對不上是 unsure（不能當成功，也不能重送）
+  // 回傳 { http, status, retryAfterMs }；逾時是 timeout、斷線是 network；連請求都對不上是 unsure（不能當成功，也不能重送）
   const edit = (pid, ids) => new Promise((resolve) => {
     const w = {
       pid, key: keyOf(ids), seen: false,
@@ -469,7 +478,8 @@
     if (!dry && (ask0 || $('ask').checked) && !confirm(confirmText(picked))) return say('已取消，沒有刪除任何影片。');
     // 清單 ID 在開始時固定：中途換到別的清單（YouTube 是 SPA）時，不能拿新網址的 ID 送出這份清單的 setVideoId
     const pid = runList;
-    let done = 0, delay = gapMs, retry = 0;
+    // pace：目前的每批間隔，被限速（429）之後拉長，這次執行都不再縮回去
+    let done = 0, pace = gapMs, delay = gapMs, retry = 0;
     for (let i = 0; i < hit.length && !stop; ) {
       // 網址可能先換了、導覽事件還沒到：每批送出前再確認一次還在原本的清單
       if (!dry && leftRun()) { halt(); break; }
@@ -493,7 +503,8 @@
         chunk.forEach((e) => e.remove());
         done += chunk.length;
         i += chunk.length;
-        delay = gapMs;
+        // 加一點隨機，不要每批都固定間隔；只會變長，不會比設定的短
+        delay = pace * (1 + Math.random() * 0.2);
         retry = 0;
         say(`已移除 ${done} / ${hit.length}`);
       } else if (res.http === 401 || res.http === 403) {
@@ -504,8 +515,13 @@
         const next = backoff(retry);
         if (next === null) throw new Error(`連續失敗，已停止。已移除 ${done} 部。最後回應：${JSON.stringify(res)}`);
         retry = next;
-        delay = Math.max(gapMs, retry);
-        say(`這批失敗（${JSON.stringify(res)}），${delay / 1000} 秒後重試… 已移除 ${done} / ${hit.length}`);
+        if (res.http === 429) pace = Math.max(pace, Math.min(Math.max(pace * 2, 10000), 60000));
+        // YouTube 要求等更久就照它的；要等超過一小時就不掛著等
+        if (res.retryAfterMs > MAX_GAP * 1000) {
+          throw new Error(`YouTube 要求等 ${Math.ceil(res.retryAfterMs / 60000)} 分鐘再試，已停止。已移除 ${done} 部。請之後重新整理頁面再繼續`);
+        }
+        delay = Math.max(pace, retry, res.retryAfterMs ?? 0);
+        say(`這批失敗（${JSON.stringify(res)}），${Math.ceil(delay / 1000)} 秒後重試… 已移除 ${done} / ${hit.length}`);
       }
       if (i < hit.length && !stop) await pause(delay);
     }
