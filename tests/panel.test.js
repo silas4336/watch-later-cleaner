@@ -1056,6 +1056,24 @@ test('A3：換排序、改清單名稱也走 edit_playlist：不算改過影片�
   assert.deepEqual(ids(p), ['s0', 's1']);
 });
 
+test('A3：認不得的修改動作（例如「移除看過的影片」）也算改過；加入影片與改設定不算', async () => {
+  const select = async (action) => {
+    const p = boot();
+    await p.userEdit({ playlistId: 'WL', actions: [action] }, succeeded);
+    p.set({ ...REAL, oldest: '1' });
+    await p.$('del').onclick();
+    return p;
+  };
+  for (const action of [{ action: 'ACTION_REMOVE_WATCHED_VIDEOS' }, { action: 'ACTION_SOMETHING_NEW' }, {}]) {
+    const p = await select(action);
+    assert.equal(p.sent.length, 0, JSON.stringify(action));
+    assert.match(p.status(), /^錯誤：.*重新整理/);
+  }
+  for (const action of ['ACTION_ADD_VIDEO', 'ACTION_SET_PLAYLIST_VIDEO_ORDER', 'ACTION_SET_PLAYLIST_NAME', 'ACTION_SET_PLAYLIST_PRIVACY']) {
+    assert.deepEqual(ids(await select({ action, addedVideoId: 'v9' })), ['s0'], action);
+  }
+});
+
 test('A3：用其他選單移除（依影片 ID）或搬動影片：要先重新整理才能再選', async () => {
   for (const action of ['ACTION_REMOVE_VIDEO_BY_VIDEO_ID', 'ACTION_MOVE_VIDEO_AFTER', 'ACTION_MOVE_VIDEO_BEFORE']) {
     const p = boot();

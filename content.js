@@ -123,8 +123,9 @@
     const ours = w && !w.seen && w.pid === pid && removed.length === actions.length && w.key === keyOf(removed);
     if (ours) w.seen = true;
     // 移除或搬動過影片，這一頁的位置就不準了，不能再拿來選。使用者自己改的一送出就算，不等結果；加入影片不影響。
-    // 換排序也可能走同一個網址，而且換完整份清單會重新載入，不能算（REMOVE 也含有 MOVE）
-    const moved = actions.some((x) => /MOVE_VIDEO/.test(x.action));
+    // 只放行認得、不會動到既有影片位置的：加入（ADD），以及換排序、改名稱等設定（SET；換完排序整份清單會重新載入）。
+    // 其他一律算改過，包括沒見過的動作（例如「移除看過的影片」，實際名稱沒有驗證過），寧可多重新整理一次
+    const moved = actions.some((x) => !/^ACTION_(ADD|SET)_/.test(x.action));
     if (moved && !ours) markDirty(pid);
     const res = await replied;
     if (res.status === 'STATUS_SUCCEEDED') {
