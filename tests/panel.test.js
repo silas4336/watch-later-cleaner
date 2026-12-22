@@ -56,6 +56,8 @@ const newBrowser = () => {
     store,
     localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
     locks: {
+      // 分頁被關掉：瀏覽器放開它的鎖
+      release: () => held.clear(),
       async request(name, { ifAvailable }, fn) {
         assert.equal(ifAvailable, true, '不排隊等別的分頁');
         if (held.has(name)) return fn(null);
@@ -65,7 +67,7 @@ const newBrowser = () => {
     },
   };
 };
-function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser() } = {}) {
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false } = {}) {
   // onSort／onLoad：模擬 YouTube 換排序、載入下一頁時怎麼改 rows；noReply：第幾次 edit_playlist 沒有回應；headers：第幾次回應帶的標頭
   // reply(ep, k)：第 k 次 edit_playlist 的回應內容（可以是 Promise）；how：頁面用哪種寫法呼叫 fetch
   const seenByServer = [], fetchErrors = [], replies = [], waits = [];
@@ -121,7 +123,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
       if (sel === 'ytd-playlist-video-renderer') return rows.filter((r) => !r.removed);
       if (sel === 'yt-sort-filter-sub-menu-renderer') return [sort];
       if (sel === 'chip-bar-view-model chip-view-model') return chips;
-      if (sel === 'ytd-continuation-item-renderer') return continuation ? [next] : [];
+      if (sel === 'ytd-continuation-item-renderer') return (typeof continuation === 'function' ? continuation() : continuation) ? [next] : [];
       return [];
     },
     createElement: (tag) => new El(tag),
@@ -139,8 +141,8 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     console,
     URLSearchParams,
     Request, Response, ReadableStream, DecompressionStream,
-    // 長的等待縮短：edit 逾時 60 秒變 100 毫秒（回應都在這之前到才算準時），其他（載入逾時 30 秒等）變幾毫秒；退避 5 秒照真的等，才測得出停止有沒有立刻醒來
-    setTimeout: (fn, ms) => waits.push(ms) && setTimeout(fn, ms === 60000 ? 100 : ms >= 10000 ? 5 : ms),
+    // 長的等待縮短：edit 逾時 60 秒變 100 毫秒（回應都在這之前到才算準時），其他（載入逾時 30 秒等）變幾毫秒；退避 5 秒照真的等，才測得出停止有沒有立刻醒來；fast 連退避也縮短（隨機情境用）
+    setTimeout: (fn, ms) => waits.push(ms) && setTimeout(fn, ms === 60000 ? 100 : ms >= 10000 || fast ? Math.min(ms, 5) : ms),
     clearTimeout,
     MutationObserver: class { observe() {} disconnect() {} },
     fetch: server,
@@ -1116,4 +1118,141 @@ test('A3：用其他選單移除（依影片 ID）或搬動影片：要先重新
     await p.$('del').onclick();
     assert.equal(p.sent.length, 0, action);
   }
+});
+
+test('同一頁被載入兩次（使用者捲到底時 YouTube 自己也在載入）：重複的不佔名額，也不重複送', async () => {
+  for (const [cond, want] of [[{ keep: '3' }, ['s0', 's1', 's2']], [{ oldest: '7' }, ['s0', 's1', 's2', 's3', 's4', 's5', 's6']]]) {
+    // 清單是 0–8，一頁 3 部；第二頁（3–5）被載入兩次
+    const pages = [[3, 4, 5, 3, 4, 5], [6, 7, 8]];
+    if (cond.keep) pages.pop();
+    const p = boot({ n: 3, continuation: () => pages.length > 0, onLoad: (rows) => rows.push(...pages.shift().map((i) => makeRow(video(i)))) });
+    p.set({ ...cond, gap: '0', dry: false, ask: false });
+    await p.$('del').onclick();
+    assert.deepEqual(p.sent.flatMap((e) => e.actions.map((a) => a.setVideoId)), want);
+    assert.equal(p.ctx.sessionStorage.wlCleanerMsg, `完成，移除 ${want.length} 部。`);
+  }
+});
+
+// ---- 隨機情境：假的伺服器有自己的清單，回應隨機成功、遲到、部分成功、5xx／429／401、斷線或不回；
+// 途中隨機停止、切走、換排序、使用者自己移除、同一頁載入兩次、關掉分頁再開。
+// 不管怎麼組合，送出的每一部都必須是確認框當下選中的，而且照伺服器上真正的清單算也符合條件
+const rng = (seed) => () => {
+  seed = (seed + 0x6D2B79F5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+async function randomRun(seed) {
+  const rand = rng(seed), int = (n) => Math.floor(rand() * n), chance = (x) => rand() < x;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const PAGE = 5, total = 4 + int(20), browser = newBrowser(), log = [], bad = [];
+  // 伺服器上的清單，最舊在前
+  let live = Array.from({ length: total }, (_, i) => i), sends = 0;
+  const data = (i) => ({
+    ...video(i), title: { simpleText: `title ${i}${i % 4 === 1 ? ' KEEP' : ''}${i % 3 ? ' pick' : ''}` },
+    thumbnailOverlays: i % 2 ? [{ thumbnailOverlayResumePlaybackRenderer: { percentDurationWatched: 95 } }] : [],
+  });
+  const remove = (acts) => { live = live.filter((i) => !acts.some((a) => a.setVideoId === `s${i}`)); };
+  for (let session = 0; session < 3 && !bad.length; session++) {
+    let closed = false, loaded = Math.min(PAGE, live.length), confirmed = null, plan;
+    const headers = {}, f = {};
+    const wrong = (why) => bad.push(`seed ${seed} 第 ${session} 頁：${why} ${JSON.stringify({ f, confirmed, live, log })}`);
+    const p = boot({
+      n: 0, browser, fast: true, headers,
+      https: { shift: () => plan.http },
+      continuation: () => loaded < live.length,
+      onLoad: (rows) => {
+        const at = loaded, twice = chance(0.15);
+        if (chance(0.05)) return;
+        setTimeout(() => {
+          const add = () => rows.push(...live.slice(at, at + PAGE).map((i) => makeRow(data(i))));
+          add();
+          // 使用者同時捲到底，YouTube 自己也載入了同一頁
+          if (twice) add();
+          loaded = Math.max(loaded, at + PAGE);
+        }, int(4));
+      },
+      onEdit: ({ playlistId, actions }, page, k) => {
+        if (closed) return wrong('關掉之後還在送');
+        const kind = ['ok', 'ok', 'ok', 'late', 'partial', '500', '500done', '429', '401', 'cut', 'never'][int(11)];
+        plan = { kind, http: { 500: 500, '500done': 500, 429: 429, 401: 401 }[kind] ?? 200, wait: chance(0.2) ? 40 : int(4), applied: chance(0.5) };
+        if (kind === '429') headers[k] = { 'retry-after': String(int(20)) };
+        const sent = actions.map((a) => a.setVideoId);
+        log.push(`${kind}:${sent}`);
+        sends++;
+        if (!confirmed) wrong('還沒確認就送出');
+        else if (sent.some((id) => !confirmed.includes(id))) wrong('送出了沒有選中的影片');
+        if (playlistId !== 'WL' || actions.some((a) => a.action !== 'ACTION_REMOVE_VIDEO')) wrong('清單或動作不對');
+        if (new Set(sent).size !== sent.length) wrong('同一批有重複的影片');
+        const event = int(8);
+        if (event === 0) setTimeout(() => p.$('stop').onclick(), int(8));
+        if (event === 1) setTimeout(() => p.navigate(...(plan.applied ? ['?list=OTHER'] : ['?v=v1&list=WL', '/watch'])), int(8));
+        if (event === 2) p.rows.reverse();
+        if (event === 3) p.rows.forEach((r, i) => { r.data = data(100 + i); });
+        if (event === 4 && live.length) {
+          const mine = [{ action: 'ACTION_REMOVE_VIDEO', setVideoId: `s${live[int(live.length)]}` }];
+          remove(mine);
+          p.userEdit({ playlistId: 'WL', actions: mine }, { status: 'STATUS_SUCCEEDED' });
+        }
+      },
+      reply: async ({ actions }) => {
+        const { kind, wait, applied } = plan;
+        await sleep(wait);
+        if (kind === 'partial') {
+          remove(actions.slice(0, Math.ceil(actions.length / 2)));
+          return { status: 'STATUS_FAILED' };
+        }
+        if (/^(ok|late|500done)$/.test(kind) || (/^(cut|never)$/.test(kind) && applied)) remove(actions);
+        if (kind === 'never') return new Promise(() => {});
+        if (kind === 'cut') throw new Error('斷線');
+        if (kind === 'late') await sleep(110);
+        return /^(ok|late)$/.test(kind) ? { status: 'STATUS_SUCCEEDED' } : { error: { code: plan.http } };
+      },
+    });
+    p.rows.push(...live.slice(0, loaded).map((i) => makeRow(data(i))));
+    const mode = int(3);
+    if (mode === 0) f.oldest = 1 + int(12);
+    if (mode === 1) f.keep = 1 + int(8);
+    if (mode === 2 || chance(0.3)) f.kw = 'pick';
+    if (chance(0.3)) f.nokw = 'keep';
+    if (chance(0.3)) f.watch = 'done';
+    p.set({ ...REAL, ask: true, size: String(1 + int(5)) });
+    p.set(f);
+    p.ctx.confirm = (msg) => {
+      confirmed = p.rows.filter((r) => r.style.outline).map((r) => r.data.setVideoId);
+      const unique = [...new Set(confirmed)];
+      const notMatching = unique.map((s) => +s.slice(1)).filter((i) => {
+        const at = live.indexOf(i);
+        return (at >= 0 && ((f.oldest && at >= f.oldest) || (f.keep && live.length - 1 - at < f.keep)))
+          || (f.kw && i % 3 === 0) || (f.nokw && i % 4 === 1) || (f.watch && i % 2 === 0);
+      });
+      if (notMatching.length) wrong(`選中了不符合條件的 ${notMatching}`);
+      if (!msg.includes(`永久移除 ${unique.length} 部影片`)) wrong(`確認框的部數不對：${msg}`);
+      return true;
+    };
+    // 同一頁最多操作三次，切走就換下一頁；中途可能直接關掉分頁，伺服器照樣會處理已送出的那一批
+    for (let k = 0; k < 3 && !closed && !p.page.location.reloaded && p.page.location.search === '?list=WL'; k++) {
+      confirmed = null;
+      const going = p.$('del').onclick();
+      if (chance(0.2)) {
+        await sleep(int(30));
+        p.$('stop').onclick();
+        closed = true;
+        browser.locks.release();
+      } else await going;
+    }
+    await sleep(2);
+  }
+  return { sends, bad };
+}
+test('隨機情境（random）：實際送出的刪除永遠是選中的子集，也符合伺服器上真正的清單', async () => {
+  // 要多跑：WLC_ROUNDS=2000 WLC_SEED=1000 node --test tests/panel.test.js
+  const first = Number(process.env.WLC_SEED ?? 1), rounds = Number(process.env.WLC_ROUNDS ?? 200);
+  const all = [];
+  for (let at = 0; at < rounds; at += 40) {
+    all.push(...await Promise.all(Array.from({ length: Math.min(40, rounds - at) }, (_, i) => randomRun(first + at + i))));
+  }
+  const bad = all.flatMap((r) => r.bad);
+  assert.equal(bad.length, 0, `${bad.length} 個問題，前幾個：\n${bad.slice(0, 5).join('\n')}`);
+  assert.ok(all.reduce((n, r) => n + r.sends, 0) > rounds, '情境要真的跑到刪除');
 });

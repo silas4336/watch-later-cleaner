@@ -218,16 +218,18 @@
 
   // 回傳是否載入到需要的數量（或整份清單）；逾時或按停止時是 false
   const more = () => $$('ytd-continuation-item-renderer')[0]?.data?.continuationEndpoint;
+  // 同一頁可能被載入兩次（使用者捲到底時 YouTube 自己也在載入），重複的不算數量
+  const loaded = () => new Set(items().map((e) => e.data.setVideoId ?? e.data.videoId)).size;
   async function load(say, need = Infinity) {
-    while (!stop && items().length < need) {
+    while (!stop && loaded() < need) {
       const c = more();
       if (!c) break;
-      const n = items().length;
+      const n = loaded();
       say(`載入中… 已載入 ${n} 部`);
       app().resolveCommand(c);
-      if (!(await waitFor(() => items().length > n, 30000))) break;
+      if (!(await waitFor(() => loaded() > n, 30000))) break;
     }
-    return items().length >= need || !more();
+    return loaded() >= need || !more();
   }
 
   // ---- 每部影片的欄位（都從 .data 讀，與介面語言無關，只有發布時間是文字）
@@ -412,7 +414,12 @@
     if (isDirty(runList)) throw new Error('清單在載入途中被修改過，沒有刪除任何影片。請重新整理頁面再操作');
     // 載入途中切走：畫面上已經是別的清單的影片，不能拿來算
     if (leftRun()) throw new Error('已離開原本的清單，沒有刪除任何影片');
-    const nodes = $$(ITEM);
+    // 同一部重複出現時只看第一個：重複的若佔了「保留最新 N 部」的名額，該保留的影片會因為另一個元件而被選中
+    const seen = new Set();
+    const nodes = $$(ITEM).filter((e) => {
+      const id = e.data?.videoId && e.data.setVideoId;
+      return !id || (!seen.has(id) && seen.add(id));
+    });
     const all = nodes.filter((e) => e.data?.videoId);
     if (all.some((e) => !e.data.setVideoId)) throw new Error('這個帳號的清單版面沒有 setVideoId，無法批次移除');
     // 換頁時網址先變、影片後換。setVideoId 在不同清單之間會重複，拿舊清單的 ID 去刪新清單可能刪到別的影片
