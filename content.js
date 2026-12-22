@@ -348,7 +348,7 @@
       label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 4px 0 }
       input[type=text], input[type=number], select { width: 130px; background: #121212; color: #eee; border: 1px solid #555; border-radius: 6px; padding: 3px 6px }
       button { background: #3a3a3a; color: #eee; border: 0; border-radius: 6px; padding: 5px 10px; cursor: pointer; margin: 6px 4px 0 0 }
-      button.d { background: #c0392b } small { color: #aaa } #st { margin-top: 6px; white-space: pre-wrap }` }),
+      button.d { background: #c0392b } small { color: #aaa } #st { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere }` }),
     h('details', { className: 'p', open: true },
       h('summary', { textContent: '稍後觀看清理' }),
       h('h4', { textContent: '依加入順序' }),
