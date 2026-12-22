@@ -445,7 +445,7 @@
   $('stop').onclick = () => {
     if (!busy) return say('目前沒有進行中的動作');
     halt();
-    say('停止中…（這一批送完就停）');
+    say(waiter ? '停止中…（已送出的這一批收不回來，等 YouTube 回應，最多 60 秒）' : '停止中…');
   };
 
   $('csv').onclick = run(async () => {
@@ -479,6 +479,8 @@
     // 清單 ID 在開始時固定：中途換到別的清單（YouTube 是 SPA）時，不能拿新網址的 ID 送出這份清單的 setVideoId
     const pid = runList;
     // pace：目前的每批間隔，被限速（429）之後拉長，這次執行都不再縮回去
+    // unknown：最後送出、沒有收到結果的那一批 ID，停止時要講清楚，不能只說「移除 0 部」
+    let unknown = [];
     let done = 0, pace = gapMs, delay = gapMs, retry = 0;
     for (let i = 0; i < hit.length && !stop; ) {
       // 網址可能先換了、導覽事件還沒到：每批送出前再確認一次還在原本的清單
@@ -495,6 +497,7 @@
       const res = left.length ? await edit(pid, left) : { status: 'STATUS_SUCCEEDED' };
       // 沒有收到結果（逾時、回應不是 JSON）時伺服器可能已經刪了，一樣要重新整理才能再選
       if (!res.status) markDirty(pid);
+      unknown = res.status ? [] : left;
       if (res.unsure) {
         throw new Error(`無法確認這一批 ${left.length} 部的結果（可能已經移除），已停止。之前已移除 ${done} 部。請重新整理頁面，用上方總數核對`);
       }
@@ -525,7 +528,11 @@
       }
       if (i < hit.length && !stop) await pause(delay);
     }
-    const msg = `${stop ? '已停止' : '完成'}，${dry ? '模擬' : '移除'} ${done} 部。`;
+    // 退避途中才收到遲到的成功，接著就按了停止：算進已移除
+    const lost = unknown.filter((id) => !isGone(pid, id)).length;
+    done += unknown.length - lost;
+    const msg = `${stop ? '已停止' : '完成'}，${dry ? '模擬' : '移除'} ${done} 部。`
+      + (lost ? `另有 ${lost} 部已送出但沒有收到結果，可能也移除了，請以清單上方的總數為準。` : '');
     if (!dirtyLists.has(pid)) return say(msg);
     // 已經離開這份清單：不重新整理使用者現在看的頁面
     if (listId() !== pid || location.pathname !== '/playlist') return say(msg + '（已離開原本的清單，回去時請重新整理）');

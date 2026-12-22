@@ -964,3 +964,29 @@ test('A5：每批間隔加隨機，只會比設定的長、最多長兩成', asy
   assert.ok(w.every((ms) => ms >= 20000 && ms <= 24000), String(w));
   assert.ok(new Set(w).size > 1);
 });
+
+// ---- A6：停止時已送出的那一批
+test('A6：送出後按停止、那一批沒有回應：說明要等多久，並註明那幾部結果不明', async () => {
+  let shown;
+  const p = boot({ noReply: [2], onEdit: (ep, page, k) => { if (k === 2) setTimeout(() => { p.$('stop').onclick(); shown = p.status(); }, 20); } });
+  p.set({ ...REAL, oldest: '5', size: '2' });
+  await p.$('del').onclick();
+  assert.match(shown, /^停止中….*最多 60 秒/);
+  assert.equal(p.sent.length, 2);
+  assert.match(p.ctx.sessionStorage.wlCleanerMsg, /^已停止，移除 2 部。另有 2 部已送出但沒有收到結果/);
+});
+
+test('A6：送出後按停止、那一批有回應：照實計數，不多說', async () => {
+  const p = boot({ onEdit: () => p.$('stop').onclick() });
+  p.set({ ...REAL, oldest: '4', size: '2' });
+  await p.$('del').onclick();
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '已停止，移除 2 部。');
+});
+
+test('A6：逾時後才收到成功、接著在退避途中按停止：算進已移除，不說結果不明', async () => {
+  const p = boot({ reply: () => new Promise((r) => { setTimeout(() => r(succeeded), 200); setTimeout(() => p.$('stop').onclick(), 400); }) });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 1);
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '已停止，移除 2 部。');
+});
