@@ -25,6 +25,19 @@
     dirtyLists.add(pid);
     try { localStorage.setItem(changedKey(pid), String(Date.now())); } catch (e) { console.warn('[WL cleaner] 無法通知其他分頁這份清單改過了', e); }
   };
+  // 送出前先通知別的分頁：收到回應前這一頁被關掉的話，伺服器可能已經刪了，早就開著的分頁不能再照舊位置選。
+  // 回傳的函式用在伺服器明確說沒有改到時收回通知；中間有別人又記過就不動
+  const announce = (pid) => {
+    const key = changedKey(pid);
+    try {
+      const before = localStorage.getItem(key), mine = String(Date.now());
+      localStorage.setItem(key, mine);
+      return () => { if (localStorage.getItem(key) === mine) localStorage.setItem(key, before ?? '0'); };
+    } catch (e) {
+      console.warn('[WL cleaner] 無法通知其他分頁這份清單改過了', e);
+      return () => {};
+    }
+  };
   const isDirty = (pid) => {
     if (dirtyLists.has(pid)) return true;
     try {
@@ -131,9 +144,10 @@
   };
   // 回傳 { http, status, retryAfterMs }；逾時是 timeout、斷線是 network；連請求都對不上是 unsure（不能當成功，也不能重送）
   const edit = (pid, ids) => new Promise((resolve) => {
+    const retract = announce(pid);
     const w = {
       pid, key: keyOf(ids), seen: false,
-      settle(res) { clearTimeout(t); if (waiter === w) waiter = null; resolve(res); },
+      settle(res) { clearTimeout(t); if (waiter === w) waiter = null; if (res.status && res.status !== 'STATUS_SUCCEEDED') retract(); resolve(res); },
     };
     const t = setTimeout(() => w.settle(w.seen ? { timeout: true } : { unsure: true }), 60000);
     waiter = w;

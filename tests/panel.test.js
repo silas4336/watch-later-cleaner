@@ -888,6 +888,18 @@ test('A4：別的分頁刪完之後，先前就開著的分頁要重新整理才
   assert.equal(c.sent.length, 1);
 });
 
+test('A4：一送出就先通知別的分頁，不等回應（分頁可能在這時被關掉）', async () => {
+  const browser = newBrowser();
+  const sent = new Promise((resolve) => {
+    // 回應永遠不會到，等於分頁在這時被關掉
+    const a = boot({ browser, noReply: [1], onEdit: resolve });
+    a.set({ ...REAL, oldest: '2' });
+    a.$('del').onclick();
+  });
+  await sent;
+  assert.ok(Number(browser.store.get('wlCleaner:changed:WL')) > 0);
+});
+
 test('A4：載入途中別的分頁改了這份清單：不刪', async () => {
   const browser = newBrowser();
   const other = boot({ browser });
