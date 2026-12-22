@@ -396,7 +396,10 @@
       say(f.nokw.length ? '「排除（保留）含」只會保護影片，請再設定至少一個選取條件' : '請至少設定一個條件');
       return { hit: [] };
     }
-    if (isDirty(listId())) throw new Error('清單剛被修改過，請先重新整理頁面再操作');
+    if (isDirty(listId())) {
+      // 從別的頁面點進來時清單可能其實是新的，但 YouTube 也可能沿用快取的舊頁，分不出來就一律要求重新整理
+      throw new Error('這個分頁打開之後，這份清單被修改過，畫面上的影片可能是舊的。請重新整理頁面再操作');
+    }
     if (!app()?.resolveCommand) throw new Error('找不到 YouTube 頁面元件，請重新整理後再試');
     if (!sortItems().length) throw new Error('這頁不是可編輯的播放清單');
     // 只有這兩個條件看順序；其他條件不必動使用者的排序設定，認不得排序選項的介面語言也能用

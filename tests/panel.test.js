@@ -218,7 +218,7 @@ test('刪除途中換到別的清單：停下、不用新網址的清單 ID 送�
   // 回到改過的清單，要先重新整理
   p.navigate('?list=WL');
   await p.$('prev').onclick();
-  assert.equal(p.status(), '錯誤：清單剛被修改過，請先重新整理頁面再操作');
+  assert.equal(p.status(), '錯誤：這個分頁打開之後，這份清單被修改過，畫面上的影片可能是舊的。請重新整理頁面再操作');
 });
 
 test('同一份清單內的導覽事件不會讓刪除停下', async () => {
@@ -469,7 +469,7 @@ test('先後在兩份清單刪到一半離開：回到任何一份都要先重�
   assert.deepEqual(p.sent.map((e) => e.playlistId), ['WL', 'B']);
   await p.$('del').onclick();
   assert.equal(p.sent.length, 2);
-  assert.equal(p.status(), '錯誤：清單剛被修改過，請先重新整理頁面再操作');
+  assert.equal(p.status(), '錯誤：這個分頁打開之後，這份清單被修改過，畫面上的影片可能是舊的。請重新整理頁面再操作');
 });
 
 test('送出後沒有回應就按停止：伺服器可能已經刪了，要重新整理才能再選', async () => {
@@ -795,7 +795,7 @@ test('A3：使用者自己在這份清單移除影片後，要先重新整理才
   p.set({ ...REAL, oldest: '1' });
   await p.$('del').onclick();
   assert.equal(p.sent.length, 0);
-  assert.match(p.status(), /^錯誤：清單剛被修改過/);
+  assert.match(p.status(), /^錯誤：這個分頁打開之後，這份清單被修改過/);
 });
 
 test('A3：各種送法（Request、字串、位元組、gzip）都讀得到請求內容，也不影響 YouTube 自己讀請求與回應', async () => {
@@ -819,7 +819,7 @@ test('A3：請求內容讀不出來、對不上回應：停下來說清楚，不
   assert.equal(p.sent.length, 1);
   assert.match(p.status(), /^錯誤：.*無法確認.*重新整理/);
   await p.$('del').onclick();
-  assert.match(p.status(), /^錯誤：清單剛被修改過/);
+  assert.match(p.status(), /^錯誤：這個分頁打開之後，這份清單被修改過/);
 });
 
 test('A3：網路斷線時馬上知道失敗，YouTube 那邊照樣收到原本的錯誤', async () => {
@@ -837,6 +837,17 @@ test('A3：完全攔不到請求（YouTube 改用別的方式送）：不當成�
   await p.$('del').onclick();
   assert.equal(p.sent.length, 1);
   assert.match(p.status(), /^錯誤：無法確認/);
+});
+
+test('A3：在別的頁面移除影片後才點進清單：YouTube 可能沿用舊頁，仍要重新整理，並說明原因', async () => {
+  const p = boot();
+  p.navigate('?v=v0', '/watch');
+  await p.userEdit({ playlistId: 'WL', actions: [{ action: 'ACTION_REMOVE_VIDEO_BY_VIDEO_ID', removedVideoId: 'v0' }] }, succeeded);
+  p.navigate('?list=WL');
+  p.set({ ...REAL, oldest: '1' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 0);
+  assert.match(p.status(), /^錯誤：這個分頁打開之後，這份清單被修改過.*請重新整理頁面/);
 });
 
 test('A3：載入途中使用者自己移除影片：位置不準了，不刪', async () => {
@@ -880,7 +891,7 @@ test('A4：別的分頁刪完之後，先前就開著的分頁要重新整理才
   b.set({ ...REAL, oldest: '2' });
   await b.$('del').onclick();
   assert.equal(b.sent.length, 0);
-  assert.match(b.status(), /^錯誤：清單剛被修改過/);
+  assert.match(b.status(), /^錯誤：這個分頁打開之後，這份清單被修改過/);
   await new Promise((r) => setTimeout(r, 5));
   const c = boot({ browser });
   c.set({ ...REAL, oldest: '2' });
