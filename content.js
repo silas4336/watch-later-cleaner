@@ -570,6 +570,8 @@
       return lost ? `另有 ${lost} 部已送出但沒有收到結果，可能也移除了，請以清單上方的總數為準。` : '';
     };
     let done = 0, pace = gapMs, delay = gapMs, retry = 0;
+    // 重試送出後才收到上一次遲到的成功：那幾部已經移除了，不管接著是報錯還是停止都要算進去
+    const removed = () => done + unknown.filter((id) => isGone(pid, id)).length;
     for (let i = 0; i < hit.length && !stop; ) {
       // 網址可能先換了、導覽事件還沒到：每批送出前再確認一次還在原本的清單
       if (!dry && leftRun()) { halt(); break; }
@@ -604,25 +606,23 @@
         say(`已移除 ${done} / ${hit.length}`);
       } else if (denied) {
         // 沒有權限（不是自己的清單或登出了），重試也不會成功
-        throw new Error(`沒有權限修改這份清單（HTTP ${res.http}）。已移除 ${done} 部。${lostNote()}`);
+        throw new Error(`沒有權限修改這份清單（HTTP ${res.http}）。已移除 ${removed()} 部。${lostNote()}`);
       } else {
         // 退避後重試同一批，太久就放棄
         const next = backoff(retry);
-        if (next === null) throw new Error(`連續失敗，已停止。已移除 ${done} 部。${lostNote()}最後回應：${JSON.stringify(res)}`);
+        if (next === null) throw new Error(`連續失敗，已停止。已移除 ${removed()} 部。${lostNote()}最後回應：${JSON.stringify(res)}`);
         retry = next;
         if (res.http === 429) pace = Math.max(pace, Math.min(Math.max(pace * 2, 10000), 60000));
         // YouTube 要求等更久就照它的；要等超過一小時就不掛著等
         if (res.retryAfterMs > MAX_GAP * 1000) {
-          throw new Error(`YouTube 要求等 ${Math.ceil(res.retryAfterMs / 60000)} 分鐘再試，已停止。已移除 ${done} 部。${lostNote()}請之後重新整理頁面再繼續`);
+          throw new Error(`YouTube 要求等 ${Math.ceil(res.retryAfterMs / 60000)} 分鐘再試，已停止。已移除 ${removed()} 部。${lostNote()}請之後重新整理頁面再繼續`);
         }
         delay = Math.max(pace, retry, res.retryAfterMs ?? 0);
-        say(`這批失敗（${JSON.stringify(res)}），${Math.ceil(delay / 1000)} 秒後重試… 已移除 ${done} / ${hit.length}`);
+        say(`這批失敗（${JSON.stringify(res)}），${Math.ceil(delay / 1000)} 秒後重試… 已移除 ${removed()} / ${hit.length}`);
       }
       if (i < hit.length && !stop) await pause(delay);
     }
-    // 退避途中才收到遲到的成功，接著就按了停止：算進已移除
-    done += unknown.filter((id) => isGone(pid, id)).length;
-    const msg = `${stop ? '已停止' : '完成'}，${dry ? '模擬' : '移除'} ${done} 部。`
+    const msg = `${stop ? '已停止' : '完成'}，${dry ? '模擬' : '移除'} ${removed()} 部。`
       + lostNote()
       // 關掉確認框時，載入不完整的提醒會被刪除進度蓋掉，結果裡要再說一次
       + (picked.partial ? picked.partial + '。' : '');

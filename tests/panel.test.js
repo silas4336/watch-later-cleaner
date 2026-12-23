@@ -1468,3 +1468,19 @@ test('切換排序前第一部還沒有資料、排序指令又沒生效：不�
   assert.deepEqual(ids(p), []);
   assert.match(p.status(), /^錯誤：無法確認清單是不是「最舊在前」/);
 });
+
+for (const [name, http, headers, msg] of [
+  ['登入過期', 401, {}, /^錯誤：沒有權限修改這份清單（HTTP 401）。已移除 2 部。$/],
+  ['要求等很久', 429, { 2: { 'retry-after': '7200' } }, /^錯誤：YouTube 要求等 120 分鐘再試，已停止。已移除 2 部。請之後/],
+]) test(`重試送出後才收到第一次遲到的成功、重試本身卻${name}：錯誤訊息要算進已移除，不能說 0 部`, async () => {
+  let late;
+  const p = boot({ https: [200, http], headers, fast: true, reply: (ep, k) => new Promise((r) => {
+    if (k === 1) { late = r; return; }
+    late(succeeded);
+    setTimeout(() => r({ error: { code: http } }), 20);
+  }) });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 2);
+  assert.match(p.status(), msg);
+});
