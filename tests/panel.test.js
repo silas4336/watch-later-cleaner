@@ -54,7 +54,7 @@ const newBrowser = () => {
   const store = new Map(), held = new Set();
   return {
     store,
-    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)) },
+    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
     locks: {
       // 分頁被關掉：瀏覽器放開它的鎖
       release: () => held.clear(),
@@ -67,8 +67,8 @@ const newBrowser = () => {
     },
   };
 };
-function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account } = {}) {
-  // account：這個分頁載入時登入的帳號（ytcfg 的 DATASYNC_ID）；不給就是頁面沒有 ytcfg
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account = 'A||' } = {}) {
+  // account：這個分頁載入時登入的帳號（ytcfg 的 DATASYNC_ID），之後可以改 page.account；null 是頁面沒有 ytcfg
   // onSort／onLoad：模擬 YouTube 換排序、載入下一頁時怎麼改 rows；noReply：第幾次 edit_playlist 沒有回應；headers：第幾次回應帶的標頭
   // reply(ep, k)：第 k 次 edit_playlist 的回應內容（可以是 Promise）；how：頁面用哪種寫法呼叫 fetch
   const seenByServer = [], fetchErrors = [], replies = [], waits = [];
@@ -98,6 +98,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   const next = { data: { continuationEndpoint: { loadMore: true } }, closest: () => null };
   const page = {
     location: { search: '?list=WL', pathname: '/playlist', reloaded: 0, reload() { this.reloaded++; } },
+    account,
   };
   const app = {
     resolveCommand(cmd) {
@@ -133,7 +134,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   const ctx = vm.createContext({
     document,
     location: page.location,
-    ...(account !== undefined && { ytcfg: { get: (k) => (k === 'DATASYNC_ID' ? account : undefined) } }),
+    get ytcfg() { return page.account === null ? undefined : { get: (k) => (k === 'DATASYNC_ID' ? page.account : undefined) }; },
     sessionStorage: {},
     localStorage: browser.localStorage,
     navigator: { locks: browser.locks },
@@ -965,14 +966,18 @@ test('A4：操作失敗或停止後會放開鎖；時鐘往回調過的紀錄不
   assert.match(b.status(), /符合 1 部/);
 });
 
-test('A4：localStorage 被瀏覽器設定封鎖：單一分頁照常能用', async () => {
+test('A4：localStorage 被瀏覽器設定封鎖：無法知道別的分頁換了帳號，不刪並說明原因；預覽與模擬照常', async () => {
   const deny = () => { throw new Error('denied'); };
-  const p = boot({ browser: { ...newBrowser(), localStorage: { getItem: deny, setItem: deny } } });
+  const p = boot({ browser: { ...newBrowser(), localStorage: { getItem: deny, setItem: deny, removeItem: deny } } });
   p.set({ ...REAL, oldest: '4', size: '2' });
   await p.$('del').onclick();
-  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 4 部。');
+  assert.equal(p.sent.length, 0);
+  assert.match(p.status(), /^錯誤：瀏覽器沒有存下帳號記號.*不送出刪除.*網站資料/);
+  await p.$('prev').onclick();
+  assert.match(p.status(), /符合 4 部.*注意：現在無法確認 YouTube 帳號，不能刪除/);
+  p.set({ dry: true });
   await p.$('del').onclick();
-  assert.equal(p.sent.length, 2, '同一個分頁刪過一樣要先重新整理');
+  assert.match(p.status(), /^完成，模擬 4 部。/);
 });
 
 // ---- A5：被限速時照 YouTube 說的等
@@ -1607,17 +1612,71 @@ test('刪到一半或確認框開著時，別的分頁換了帳號：後面的�
   assert.equal(q.sent.length, 0);
 });
 
-test('同一個帳號開好幾個分頁、讀不到帳號、localStorage 被封鎖：照常能刪', async () => {
+test('同一個帳號開好幾個分頁：照常能刪', async () => {
   const browser = newBrowser();
-  const same = boot({ browser, account: 'A||' });
-  boot({ browser, account: 'A||' });
+  const same = boot({ browser });
   boot({ browser });
-  boot({ browser, account: '||' });
-  const blocked = { ...newBrowser(), localStorage: { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } } };
-  for (const p of [same, boot(), boot({ browser: blocked, account: 'A||' })]) {
+  same.set({ ...REAL, oldest: '2' });
+  await same.$('del').onclick();
+  assert.equal(same.sent.length, 1, same.status());
+});
+
+// 移除無法復原：確認不了帳號就不送出，並說明原因
+test('讀不到這個分頁的帳號：不刪；載入後才讀得到的話照常能刪，不必重新整理', async () => {
+  for (const account of [null, undefined, '||', ' ']) {
+    const p = boot(account === undefined ? {} : { account });
+    if (account === undefined) p.page.account = undefined;
     p.set({ ...REAL, oldest: '2' });
     await p.$('del').onclick();
+    assert.equal(p.sent.length, 0, String(account));
+    assert.match(p.status(), /^錯誤：讀不到這個分頁登入的 YouTube 帳號.*不送出刪除.*重新整理/);
+    await p.$('prev').onclick();
+    assert.match(p.status(), /符合 2 部.*注意：現在無法確認 YouTube 帳號，不能刪除/);
+    p.page.account = 'A||';
+    await p.$('del').onclick();
     assert.equal(p.sent.length, 1, p.status());
+  }
+});
+
+test('刪到一半變成讀不到帳號：後面的批次（包括重試）不送，說明已移除幾部', async () => {
+  for (const statuses of [[], ['STATUS_SUCCEEDED', 'STATUS_FAILED']]) {
+    const at = statuses.length || 1;
+    const p = boot({ statuses, fast: true, onEdit: (ep, page, k) => { if (k === at) page.account = null; } });
+    p.set({ ...REAL, oldest: '4', size: '2' });
+    await p.$('del').onclick();
+    assert.equal(p.sent.length, at);
+    assert.match(p.status(), /^錯誤：讀不到這個分頁登入的 YouTube 帳號.*已停止，已移除 2 部/);
+  }
+});
+
+test('之後打開的分頁讀不到帳號、或記不下帳號：早就開著的分頁不刪，重新整理後可以', async () => {
+  const full = (browser) => ({ ...browser, localStorage: { ...browser.localStorage, setItem() { throw new Error('QuotaExceededError'); } } });
+  for (const [later, why] of [[{ account: null }, /另一個 YouTube 分頁讀不到登入的帳號/], [{ account: 'B||', full: true }, /瀏覽器沒有存下帳號記號/]]) {
+    const browser = newBrowser();
+    const old = boot({ browser });
+    old.set({ ...REAL, oldest: '2' });
+    boot({ account: later.account, browser: later.full ? full(browser) : browser });
+    await old.$('del').onclick();
+    assert.equal(old.sent.length, 0);
+    assert.match(old.status(), why);
+    const again = boot({ browser });
+    again.set({ ...REAL, oldest: '2' });
+    await again.$('del').onclick();
+    assert.equal(again.sent.length, 1, again.status());
+  }
+});
+
+test('帳號記號不見了或看不懂：不刪，重新整理後可以', async () => {
+  for (const mark of [null, 'A||', '3', '{}']) {
+    const browser = newBrowser(), p = boot({ browser });
+    if (mark === null) browser.store.delete('wlCleaner:account'); else browser.store.set('wlCleaner:account', mark);
+    p.set({ ...REAL, oldest: '2' });
+    await p.$('del').onclick();
+    assert.equal(p.sent.length, 0, String(mark));
+    const again = boot({ browser });
+    again.set({ ...REAL, oldest: '2' });
+    await again.$('del').onclick();
+    assert.equal(again.sent.length, 1, again.status());
   }
 });
 

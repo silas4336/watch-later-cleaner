@@ -51,27 +51,55 @@
   };
   // 每個帳號、頻道的稍後觀看 ID 都是 WL，setVideoId 在不同清單之間又會重複：別的分頁換了帳號之後，
   // 這一頁照送的話，移除的可能是新帳號的影片。每一頁載入時記下帳號，最後載入的那一頁和自己不同就要重新整理。
-  // 讀不到（沒登入、YouTube 改名）是 null，這時不檢查
+  // 確認不了的（這一頁或最後載入的那一頁讀不到帳號、localStorage 不能用）一律不送出刪除；預覽、模擬、匯出不會改到清單，照常能用
   const ACCOUNT_KEY = 'wlCleaner:account';
+  // 沒登入、或 YouTube 改了欄位名稱時是 null
   const account = () => {
     const id = window.ytcfg?.get?.('DATASYNC_ID');
     return typeof id === 'string' && /[^|\s]/.test(id) ? id : null;
   };
-  const bornAccount = account();
-  if (bornAccount) {
-    try { localStorage.setItem(ACCOUNT_KEY, bornAccount); } catch (e) { console.warn('[WL cleaner] 無法通知其他分頁目前的帳號', e); }
-  }
-  const accountChanged = () => {
-    if (!bornAccount) return false;
-    if ((account() ?? bornAccount) !== bornAccount) return true;
+  const readMark = () => {
+    const raw = localStorage.getItem(ACCOUNT_KEY);
     try {
-      return (localStorage.getItem(ACCOUNT_KEY) ?? bornAccount) !== bornAccount;
+      const m = JSON.parse(raw);
+      return typeof m === 'object' ? m : null;
     } catch (e) {
-      console.warn('[WL cleaner] 讀不到其他分頁的帳號', e);
-      return false;
+      console.warn('[WL cleaner] 看不懂帳號記號', raw, e);
+      return null;
     }
   };
+  // 讀不到帳號也要記（id 是 null）：可能就是換了帳號，早就開著的分頁不能當成沒換
+  const claim = (id) => {
+    try {
+      localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ id }));
+    } catch (e) {
+      console.warn('[WL cleaner] 無法通知其他分頁目前的帳號', e);
+      // 空間滿了寫不進去時還刪得掉：拿掉舊記號，早就開著的分頁才不會以為帳號沒換
+      try { localStorage.removeItem(ACCOUNT_KEY); } catch (e2) { console.warn('[WL cleaner] 也拿不掉舊的帳號記號', e2); }
+    }
+  };
+  let bornAccount = account();
+  claim(bornAccount);
+  // 載入當下 ytcfg 還沒準備好的話，讀得到時再補記，不必叫使用者重新整理
+  const bindAccount = () => {
+    if (bornAccount) return;
+    bornAccount = account();
+    if (bornAccount) claim(bornAccount);
+  };
   const ACCOUNT_MSG = '這個分頁打開之後，瀏覽器的 YouTube 換過帳號或頻道，畫面上可能是另一個帳號的清單。請重新整理頁面再操作';
+  // 可以確定沒換過帳號時是 null；changed 是確定換過，否則是確認不了
+  const accountProblem = () => {
+    bindAccount();
+    const now = account();
+    if (!now) return { why: '讀不到這個分頁登入的 YouTube 帳號，無法確認會刪到誰的清單，所以不送出刪除。請確認已登入並重新整理頁面；如果還是這樣，可能是 YouTube 改版，要等擴充功能更新' };
+    if (now !== bornAccount) return { changed: true, why: ACCOUNT_MSG };
+    let mark;
+    try { mark = readMark(); } catch (e) { console.warn('[WL cleaner] 讀不到其他分頁的帳號', e); }
+    if (!mark) return { why: '瀏覽器沒有存下帳號記號（youtube.com 的網站資料被封鎖、清除或空間滿了），無法確認別的分頁有沒有換過帳號，所以不送出刪除。請重新整理頁面；如果還是這樣，請到瀏覽器設定允許或清除 youtube.com 的網站資料' };
+    if (mark.id === bornAccount) return null;
+    if (mark.id) return { changed: true, why: ACCOUNT_MSG };
+    return { why: '之後打開的另一個 YouTube 分頁讀不到登入的帳號，無法確認有沒有換過帳號，所以不送出刪除。請重新整理這個頁面再操作' };
+  };
   // 等待中按「停止」或離開清單要立刻醒來；不用短間隔輪詢，背景分頁的計時器鏈會被 Chrome 節流到一分鐘一次
   // 退避等待、等載入、等換排序都登記在這裡，停止時一起叫醒
   const wakers = new Set();
@@ -483,13 +511,15 @@
     }
   };
 
-  async function select(f) {
+  // deleting：之後會真的送出刪除，帳號確認不了就不必載入整份清單了
+  async function select(f, deleting = false) {
     // 「排除（保留）含」只會讓影片不被刪，不算選取條件：只填它時若照樣選取，等於選中整份清單
     if (!(f.oldest || f.keep || f.watch !== 'any' || f.age || f.shorter || f.longer || f.kw.length || f.unplayable)) {
       say(f.nokw.length ? '「排除（保留）含」只會保護影片，請再設定至少一個選取條件' : '請至少設定一個條件');
       return { hit: [] };
     }
-    if (accountChanged()) throw new Error(ACCOUNT_MSG);
+    const account0 = accountProblem();
+    if (account0 && (deleting || account0.changed)) throw new Error(account0.why);
     if (isDirty(listId())) {
       // 從別的頁面點進來時清單可能其實是新的，但 YouTube 也可能沿用快取的舊頁，分不出來就一律要求重新整理
       throw new Error('這個分頁打開之後，這份清單被修改過，畫面上的影片可能是舊的。請重新整理頁面再操作');
@@ -539,6 +569,7 @@
     // 載入逾時或中途停止時，結果只含已載入的部分，要講清楚，免得以為整份清單都檢查過了
     const blank = nodes.length - all.length;
     const notes = [
+      ...(accountProblem() ? ['現在無法確認 YouTube 帳號，不能刪除，影片也可能不是目前帳號的'] : []),
       ...(complete ? [] : ['清單沒有載入完整，結果只含已載入的部分']),
       ...(blank ? [`有 ${blank} 部影片還沒有資料，沒有檢查到`] : []),
       ...(undated ? [`有 ${undated} 部讀不出發布時間，沒有選（只支援中文、英文、日文介面）`] : []),
@@ -605,7 +636,7 @@
     const { size, gapMs } = runSettings({ size: val('size'), gap: val('gap') });
     // 載入途中改了「模擬」或「確認」：以比較安全的那個為準，按下時是模擬就不會變成真的刪
     const dry0 = $('dry').checked, ask0 = $('ask').checked;
-    const picked = await select(filters());
+    const picked = await select(filters(), !dry0);
     const { hit } = picked;
     if (stop) return say('已停止，沒有刪除任何影片。');
     if (!hit.length) return;
@@ -628,8 +659,9 @@
     for (let i = 0; i < hit.length && !stop; ) {
       // 網址可能先換了、導覽事件還沒到：每批送出前再確認一次還在原本的清單
       if (!dry && leftRun()) { halt(); break; }
-      // 確認框開著、或等下一批的時候，別的分頁都可能換了帳號
-      if (!dry && accountChanged()) throw new Error(`${ACCOUNT_MSG}。已停止，已移除 ${removed()} 部。${lostNote()}`);
+      // 確認框開著、或等下一批的時候，別的分頁都可能換了帳號；確認不了也不送
+      const account1 = !dry && accountProblem();
+      if (account1) throw new Error(`${account1.why}。已停止，已移除 ${removed()} 部。${lostNote()}`);
       const chunk = hit.slice(i, i + size);
       if (dry) {
         done += chunk.length;
@@ -706,6 +738,7 @@
   // ---- 只在播放清單頁顯示（YouTube 是 SPA，要聽導覽事件）
   let outlined = listId();
   const sync = () => {
+    bindAccount();
     sortedHead = null;
     // 換到別份清單時 YouTube 會重用影片元件，上一份的紅框會留在不相干的影片上，看起來像是要刪它
     if (location.pathname === '/playlist' && listId() !== outlined) {
