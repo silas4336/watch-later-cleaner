@@ -1366,3 +1366,24 @@ test('使用者剛用 YouTube 的選單換成最舊在前、標籤先變而清�
   await q.$('del').onclick();
   assert.deepEqual([ids(q), log], [['s0', 's1'], []]);
 });
+
+test('切換排序時只有第一部先有資料：之後使用者換了排序、第一部剛好相同，仍要重新切換', async () => {
+  let first = true;
+  const p = boot({ sortIdx: 1, onSort: (rows, page, title) => {
+    sorter()(rows, page, title);
+    if (!first) return;
+    first = false;
+    const later = rows.slice(1).map((r) => [r, r.data]);
+    later.forEach(([r]) => { r.data = undefined; });
+    setTimeout(() => later.forEach(([r, d]) => { r.data = d; }), 20);
+  } });
+  refill(p.rows, NEWEST);
+  p.set({ ...REAL, oldest: '1' });
+  await p.$('prev').onclick();
+  await new Promise((r) => setTimeout(r, 40));
+  await p.$('prev').onclick();
+  refill(p.rows, [0, 4, 3, 2, 1]);
+  p.set({ oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1']);
+});

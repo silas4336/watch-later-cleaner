@@ -469,6 +469,8 @@
     assertOwned(all);
     // 載入要好幾分鐘，途中使用者可能換排序；開頭那一段順序變了就不能再當成「最舊在前」
     if ((ordered && !head.length && all.length) || !startsWith(head)) throw new Error('清單順序在載入途中變了，沒有刪除任何影片，請再試一次');
+    // 剛切換完時可能只有開頭幾部有資料，記下完整的順序，之後換了排序、開頭剛好相同時才認得出來
+    if (ordered && sortedHead) sortedHead = order();
     // 還沒有資料的元件：算「最舊 N 部」時佔名額，算「保留最新 N 部」時不佔，兩邊都寧可少刪
     let newer = all.length;
     const hit = nodes.filter((e, i) => e.data?.videoId && matches(info(e.data), i, i + newer--, f));
