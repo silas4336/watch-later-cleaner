@@ -197,25 +197,34 @@
     // 沒等到清單換掉就不能當成「最舊在前」：照舊順序算「最舊 N 部」會選到別的影片
     if (!changed) throw new Error('切換排序逾時，沒有刪除任何影片。請重新整理頁面後再試');
   }
+  // 順序真的換了嗎：第一部不同，而且兩邊都有的影片相對順序也變了。
+  // 只看第一部的話，排序沒生效、重新載入時剛好有新影片加在最上面（或第一部剛被移除），也會被當成換好了
+  const reordered = (from, to) => {
+    const at = new Map(to.map((id, i) => [id, i]));
+    const shared = from.filter((id) => at.has(id)).map((id) => at.get(id));
+    return from[0] !== to[0] && (shared.length < 2 || shared.some((x, i) => i > 0 && x < shared[i - 1]));
+  };
   // 回傳確認過是「最舊在前」的順序；空清單或影片還沒顯示時是空陣列（沒有東西可以確認）
   async function sortOldestFirst(say) {
     if (knownOldest()) return order();
-    const [before] = order();
-    if (before === undefined) return [];
+    const before = order();
+    if (!before.length) return [];
     // 畫面還是上一份清單時，接著換成這份清單的影片會被誤認成「排序換好了」，
     // 其實還是原本的順序（可能是最新在前），「刪除最舊 N 部」就會刪到最新的
     assertOwned(items());
     say('切換排序為「新增日期（最舊）」…');
     await applySort(OLDEST);
     // 影片元件先出現、資料晚一點才填進來時，有資料的可能暫時只有一部，不能當成「只有一部的清單」而跳過確認
-    if (order()[0] === before && ($$(ITEM).length > 1 || more())) {
-      // 第一部沒變：可能本來就是最舊在前，也可能指令沒生效。切到「最新」再切回來，第一部有跟著變才算數
+    if (!reordered(before, order()) && ($$(ITEM).length > 1 || more())) {
+      // 順序沒變：可能本來就是最舊在前，也可能指令沒生效。切到「最新」再切回來，順序有跟著變才算數
       say('確認排序方向…');
       const unsure = '無法確認清單是不是「最舊在前」，沒有刪除任何影片。請在 YouTube 把排序改成「新增日期（最舊）」、重新整理頁面後再試';
+      const oldest = order();
       await applySort(NEWEST);
-      if (order()[0] === before) throw new Error(unsure);
+      const newest = order();
+      if (!reordered(oldest, newest)) throw new Error(unsure);
       await applySort(OLDEST);
-      if (order()[0] !== before) throw new Error(unsure);
+      if (order()[0] !== oldest[0] || !reordered(newest, order())) throw new Error(unsure);
     }
     return (sortedHead = order());
   }

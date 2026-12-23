@@ -1334,3 +1334,13 @@ test('看不出有沒有看過（觀看進度的欄位缺了或改名）：「�
     assert.deepEqual(ids(q), []);
   }
 });
+
+test('排序指令沒生效、但重新載入時最上面剛好多了一部新影片：不能當成「換成最舊在前」', async () => {
+  // 不管送哪個排序都是最新在前；別的裝置剛加了第 5 部
+  const p = boot({ sortIdx: 1, onSort: (rows) => refill(rows, [5, 4, 3, 2, 1, 0]) });
+  refill(p.rows, NEWEST);
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：無法確認清單是不是「最舊在前」/);
+});
