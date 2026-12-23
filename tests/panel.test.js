@@ -1773,3 +1773,34 @@ test('最後一次點擊後才載入的失效影片，按上一頁換清單、�
   await p.$('del').onclick();
   assert.deepEqual(p.sent.map((e) => [e.playlistId, e.actions.length]), [['OTHER', 6]]);
 });
+
+// 匯出常被當成刪除前的備份：混到另一個帳號的影片、或根本是別人的清單，不能說「已匯出」
+test('載入途中別的分頁換了帳號：匯出與預覽都停下並說明，不產生檔案；確認不了帳號時照常匯出但要註明', async () => {
+  for (const [account, id, re] of [
+    ['B||', 'csv', /^錯誤：.*換過帳號或頻道.*重新整理/],
+    ['B||', 'prev', /^錯誤：.*換過帳號或頻道.*重新整理/],
+    [null, 'csv', /^已匯出 6 部。注意：現在無法確認 YouTube 帳號/],
+  ]) {
+    const browser = newBrowser();
+    let pages = 1, files = 0;
+    const p = boot({ browser, continuation: () => pages > 0, onLoad: (rows) => { pages--; rows.push(makeRow(video(5))); boot({ browser, account }); } });
+    Object.assign(p.ctx, { Blob, URL: { createObjectURL: () => { files++; return 'blob:x'; }, revokeObjectURL() {} } });
+    p.set({ watch: 'unseen' });
+    await p.$(id).onclick();
+    assert.match(p.status(), re);
+    assert.equal(files, account ? 0 : 1);
+    assert.equal(p.rows.filter((r) => r.style.outline).length, account ? 0 : 6);
+  }
+});
+
+test('載入途中換了帳號：刪除不跳確認框就停下', async () => {
+  const browser = newBrowser();
+  let pages = 1, asked = 0;
+  const p = boot({ browser, continuation: () => pages > 0, onLoad: (rows) => { pages--; rows.push(makeRow(video(5))); boot({ browser, account: 'B||' }); } });
+  p.ctx.confirm = () => { asked++; return true; };
+  p.set({ ...REAL, watch: 'unseen', ask: true });
+  await p.$('del').onclick();
+  assert.equal(asked, 0);
+  assert.equal(p.sent.length, 0);
+  assert.match(p.status(), /^錯誤：.*換過帳號或頻道/);
+});

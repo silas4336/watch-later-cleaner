@@ -531,8 +531,12 @@
       say(f.nokw.length ? '「排除（保留）含」只會保護影片，請再設定至少一個選取條件' : '請至少設定一個條件');
       return { hit: [] };
     }
-    const account0 = accountProblem();
-    if (account0 && (deleting || account0.changed)) throw new Error(account0.why);
+    const checkAccount = () => {
+      const problem = accountProblem();
+      if (problem && (deleting || problem.changed)) throw new Error(problem.why);
+      return problem;
+    };
+    checkAccount();
     if (isDirty(listId())) {
       // 從別的頁面點進來時清單可能其實是新的，但 YouTube 也可能沿用快取的舊頁，分不出來就一律要求重新整理
       throw new Error('這個分頁打開之後，這份清單被修改過，畫面上的影片可能是舊的。請重新整理頁面再操作');
@@ -549,6 +553,8 @@
     // 只限「刪除最舊 N 部」時，最上面 N 部就夠了，不必載入整份清單
     const onlyOldest = f.oldest && !f.keep;
     const complete = await load(say, onlyOldest ? f.oldest : Infinity);
+    // 載入要好幾分鐘，途中換了帳號的話，後面載入的可能是另一個帳號的影片，不能拿來選，也不能匯出當備份
+    const unconfirmed = checkAccount();
     // 載入途中使用者自己移除或搬動了影片：下一頁會跳過影片，位置已經不準
     if (isDirty(runList)) throw new Error('清單在載入途中被修改過，沒有刪除任何影片。請重新整理頁面再操作');
     // 載入途中切走：畫面上已經是別的清單的影片，不能拿來算
@@ -582,7 +588,7 @@
     // 載入逾時或中途停止時，結果只含已載入的部分，要講清楚，免得以為整份清單都檢查過了
     const blank = nodes.length - all.length;
     const notes = [
-      ...(accountProblem() ? ['現在無法確認 YouTube 帳號，不能刪除，影片也可能不是目前帳號的'] : []),
+      ...(unconfirmed ? ['現在無法確認 YouTube 帳號，不能刪除，影片也可能不是目前帳號的'] : []),
       ...(complete ? [] : ['清單沒有載入完整，結果只含已載入的部分']),
       ...(blank ? [`有 ${blank} 部影片還沒有資料，沒有檢查到`] : []),
       ...(undated ? [`有 ${undated} 部讀不出發布時間，沒有選（只支援中文、英文、日文介面）`] : []),
