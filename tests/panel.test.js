@@ -67,7 +67,8 @@ const newBrowser = () => {
     },
   };
 };
-function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false } = {}) {
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account } = {}) {
+  // account：這個分頁載入時登入的帳號（ytcfg 的 DATASYNC_ID）；不給就是頁面沒有 ytcfg
   // onSort／onLoad：模擬 YouTube 換排序、載入下一頁時怎麼改 rows；noReply：第幾次 edit_playlist 沒有回應；headers：第幾次回應帶的標頭
   // reply(ep, k)：第 k 次 edit_playlist 的回應內容（可以是 Promise）；how：頁面用哪種寫法呼叫 fetch
   const seenByServer = [], fetchErrors = [], replies = [], waits = [];
@@ -132,6 +133,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   const ctx = vm.createContext({
     document,
     location: page.location,
+    ...(account !== undefined && { ytcfg: { get: (k) => (k === 'DATASYNC_ID' ? account : undefined) } }),
     sessionStorage: {},
     localStorage: browser.localStorage,
     navigator: { locks: browser.locks },
@@ -1574,4 +1576,47 @@ test('等換排序時按停止：說已停止，不刪也不再換第二次排�
   assert.equal(p.status(), '錯誤：已停止，沒有刪除任何影片');
   assert.equal(sorts, 1);
   assert.equal(p.sent.length, 0);
+});
+
+// 每個帳號的稍後觀看 ID 都是 WL，setVideoId 在不同清單之間又會重複：舊分頁照送的話，刪到的是新帳號的影片
+test('別的分頁換了帳號或頻道：舊分頁不能再刪，重新整理後可以', async () => {
+  const browser = newBrowser();
+  const old = boot({ browser, account: 'A||' });
+  old.set({ ...REAL, oldest: '2' });
+  const now = boot({ browser, account: 'B||' });
+  await old.$('del').onclick();
+  assert.equal(old.sent.length, 0);
+  assert.match(old.status(), /^錯誤：.*換過帳號或頻道.*重新整理/);
+  now.set({ ...REAL, oldest: '2' });
+  await now.$('del').onclick();
+  assert.equal(now.sent.length, 1);
+});
+
+test('刪到一半或確認框開著時，別的分頁換了帳號：後面的批次不送，說明已移除幾部', async () => {
+  const browser = newBrowser();
+  const p = boot({ browser, account: 'A||', onEdit: (ep, page, k) => { if (k === 1) boot({ browser, account: 'B||' }); } });
+  p.set({ ...REAL, oldest: '4', size: '2' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 1);
+  assert.match(p.status(), /^錯誤：.*換過帳號或頻道.*已移除 2 部/);
+  const browser2 = newBrowser();
+  const q = boot({ browser: browser2, account: 'A||' });
+  q.ctx.confirm = () => { boot({ browser: browser2, account: 'B||' }); return true; };
+  q.set({ ...REAL, oldest: '2', ask: true });
+  await q.$('del').onclick();
+  assert.equal(q.sent.length, 0);
+});
+
+test('同一個帳號開好幾個分頁、讀不到帳號、localStorage 被封鎖：照常能刪', async () => {
+  const browser = newBrowser();
+  const same = boot({ browser, account: 'A||' });
+  boot({ browser, account: 'A||' });
+  boot({ browser });
+  boot({ browser, account: '||' });
+  const blocked = { ...newBrowser(), localStorage: { getItem() { throw new Error('denied'); }, setItem() { throw new Error('denied'); } } };
+  for (const p of [same, boot(), boot({ browser: blocked, account: 'A||' })]) {
+    p.set({ ...REAL, oldest: '2' });
+    await p.$('del').onclick();
+    assert.equal(p.sent.length, 1, p.status());
+  }
 });

@@ -49,6 +49,29 @@
       return false;
     }
   };
+  // 每個帳號、頻道的稍後觀看 ID 都是 WL，setVideoId 在不同清單之間又會重複：別的分頁換了帳號之後，
+  // 這一頁照送的話，移除的可能是新帳號的影片。每一頁載入時記下帳號，最後載入的那一頁和自己不同就要重新整理。
+  // 讀不到（沒登入、YouTube 改名）是 null，這時不檢查
+  const ACCOUNT_KEY = 'wlCleaner:account';
+  const account = () => {
+    const id = window.ytcfg?.get?.('DATASYNC_ID');
+    return typeof id === 'string' && /[^|\s]/.test(id) ? id : null;
+  };
+  const bornAccount = account();
+  if (bornAccount) {
+    try { localStorage.setItem(ACCOUNT_KEY, bornAccount); } catch (e) { console.warn('[WL cleaner] 無法通知其他分頁目前的帳號', e); }
+  }
+  const accountChanged = () => {
+    if (!bornAccount) return false;
+    if ((account() ?? bornAccount) !== bornAccount) return true;
+    try {
+      return (localStorage.getItem(ACCOUNT_KEY) ?? bornAccount) !== bornAccount;
+    } catch (e) {
+      console.warn('[WL cleaner] 讀不到其他分頁的帳號', e);
+      return false;
+    }
+  };
+  const ACCOUNT_MSG = '這個分頁打開之後，瀏覽器的 YouTube 換過帳號或頻道，畫面上可能是另一個帳號的清單。請重新整理頁面再操作';
   // 等待中按「停止」或離開清單要立刻醒來；不用短間隔輪詢，背景分頁的計時器鏈會被 Chrome 節流到一分鐘一次
   // 退避等待、等載入、等換排序都登記在這裡，停止時一起叫醒
   const wakers = new Set();
@@ -460,6 +483,7 @@
       say(f.nokw.length ? '「排除（保留）含」只會保護影片，請再設定至少一個選取條件' : '請至少設定一個條件');
       return { hit: [] };
     }
+    if (accountChanged()) throw new Error(ACCOUNT_MSG);
     if (isDirty(listId())) {
       // 從別的頁面點進來時清單可能其實是新的，但 YouTube 也可能沿用快取的舊頁，分不出來就一律要求重新整理
       throw new Error('這個分頁打開之後，這份清單被修改過，畫面上的影片可能是舊的。請重新整理頁面再操作');
@@ -597,6 +621,8 @@
     for (let i = 0; i < hit.length && !stop; ) {
       // 網址可能先換了、導覽事件還沒到：每批送出前再確認一次還在原本的清單
       if (!dry && leftRun()) { halt(); break; }
+      // 確認框開著、或等下一批的時候，別的分頁都可能換了帳號
+      if (!dry && accountChanged()) throw new Error(`${ACCOUNT_MSG}。已停止，已移除 ${removed()} 部。${lostNote()}`);
       const chunk = hit.slice(i, i + size);
       if (dry) {
         done += chunk.length;
