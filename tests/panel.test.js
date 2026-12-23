@@ -67,10 +67,13 @@ const newBrowser = () => {
     },
   };
 };
-function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account = 'A||' } = {}) {
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account = 'A||', age = 0, sentAt = 0 } = {}) {
+  // age：腳本執行時這一頁已經開了多久（毫秒）；sentAt：開了多久之後才送出頁面請求（前面有轉址）
   // account：這個分頁載入時登入的帳號（ytcfg 的 DATASYNC_ID），之後可以改 page.account；null 是頁面沒有 ytcfg
   // onSort／onLoad：模擬 YouTube 換排序、載入下一頁時怎麼改 rows；noReply：第幾次 edit_playlist 沒有回應；headers：第幾次回應帶的標頭
   // reply(ep, k)：第 k 次 edit_playlist 的回應內容（可以是 Promise）；how：頁面用哪種寫法呼叫 fetch
+  // 真的分頁不會在同一毫秒內接連開好；載入時間只準到 1 毫秒左右，隔開才分得出先後
+  for (const t = performance.now(); performance.now() - t < 2;);
   const seenByServer = [], fetchErrors = [], replies = [], waits = [];
   const EDIT_URL = 'https://www.youtube.com/youtubei/v1/browse/edit_playlist?prettyPrint=false&reply=';
   // 像 YouTube 一樣用頁面上的 fetch 送出；answer 傳回回應內容與 HTTP 狀態
@@ -139,7 +142,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     localStorage: browser.localStorage,
     navigator: { locks: browser.locks },
     // 每次 boot 都是剛開的頁面
-    performance: { now: ((t0) => () => performance.now() - t0)(performance.now()) },
+    performance: { now: ((t0) => () => performance.now() - t0 + age)(performance.now()), getEntriesByType: () => [{ requestStart: sentAt, fetchStart: sentAt }] },
     confirm: () => true,
     console,
     URLSearchParams,
@@ -1664,6 +1667,45 @@ test('之後打開的分頁讀不到帳號、或記不下帳號：早就開著�
     await again.$('del').onclick();
     assert.equal(again.sent.length, 1, again.status());
   }
+});
+
+// A 的頁面先開始載入、但比較慢：換成 B 的分頁已經記下 B 之後，A 的腳本才執行
+test('換帳號之前就開始載入的舊頁比較晚執行：不能把新帳號的記號蓋回去，舊頁不刪、新頁照常', async () => {
+  for (const late of [false, true]) {
+    const browser = newBrowser();
+    const now = boot({ browser, account: 'B||' });
+    // late：舊頁載入當下還讀不到帳號，之後才讀得到
+    const old = boot({ browser, account: late ? null : 'A||', age: 5000 });
+    old.page.account = 'A||';
+    old.set({ ...REAL, oldest: '2' });
+    await old.$('del').onclick();
+    assert.equal(old.sent.length, 0);
+    assert.match(old.status(), /^錯誤：.*換過帳號或頻道.*重新整理/);
+    now.set({ ...REAL, oldest: '2' });
+    await now.$('del').onclick();
+    assert.equal(now.sent.length, 1, now.status());
+  }
+});
+
+test('換帳號的分頁先轉址才拿到頁面：先後照送出頁面請求的時間算，不是照開始導覽的時間', async () => {
+  const browser = newBrowser();
+  // B：5 秒前開始導覽，轉址後 1 秒前才送出頁面請求；A：3 秒前就送出了，但比較晚執行
+  const now = boot({ browser, account: 'B||', age: 5000, sentAt: 4000 });
+  const old = boot({ browser, account: 'A||', age: 3000 });
+  for (const [p, n] of [[old, 0], [now, 1]]) {
+    p.set({ ...REAL, oldest: '2' });
+    await p.$('del').onclick();
+    assert.equal(p.sent.length, n, p.status());
+  }
+});
+
+test('電腦時鐘往回調過：留下的帳號記號比現在還晚，不能害重新整理後的頁面一直不能用', async () => {
+  const browser = newBrowser();
+  browser.store.set('wlCleaner:account', JSON.stringify({ id: 'B||', at: Date.now() + 3600e3 }));
+  const p = boot({ browser });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 1, p.status());
 });
 
 test('帳號記號不見了或看不懂：不刪，重新整理後可以', async () => {

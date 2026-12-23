@@ -50,7 +50,7 @@
     }
   };
   // 每個帳號、頻道的稍後觀看 ID 都是 WL，setVideoId 在不同清單之間又會重複：別的分頁換了帳號之後，
-  // 這一頁照送的話，移除的可能是新帳號的影片。每一頁載入時記下帳號，最後載入的那一頁和自己不同就要重新整理。
+  // 這一頁照送的話，移除的可能是新帳號的影片。每一頁載入時記下帳號，最晚向 YouTube 要的那一頁和自己不同就要重新整理。
   // 確認不了的（這一頁或最後載入的那一頁讀不到帳號、localStorage 不能用）一律不送出刪除；預覽、模擬、匯出不會改到清單，照常能用
   const ACCOUNT_KEY = 'wlCleaner:account';
   // 沒登入、或 YouTube 改了欄位名稱時是 null
@@ -68,10 +68,17 @@
       return null;
     }
   };
+  // 這一頁是什麼時候向 YouTube 要的，帳號以那時為準。不看腳本執行的先後：換帳號前就開始載入的頁面可能比較慢，
+  // 會把新帳號的記號蓋回舊的。也不用開始導覽的時間：換帳號會先經過幾次轉址，requestStart 是最後那次請求
+  const nav = performance.getEntriesByType('navigation')[0];
+  const servedAt = bornAt + (nav?.requestStart || nav?.fetchStart || 0);
   // 讀不到帳號也要記（id 是 null）：可能就是換了帳號，早就開著的分頁不能當成沒換
   const claim = (id) => {
     try {
-      localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ id }));
+      const at = readMark()?.at;
+      // 比現在還晚的是時鐘被往回調過，不算，否則怎麼重新整理都不能用
+      if (at > servedAt && at <= Date.now()) return;
+      localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ id, at: servedAt }));
     } catch (e) {
       console.warn('[WL cleaner] 無法通知其他分頁目前的帳號', e);
       // 空間滿了寫不進去時還刪得掉：拿掉舊記號，早就開著的分頁才不會以為帳號沒換
