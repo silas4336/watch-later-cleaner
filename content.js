@@ -479,7 +479,12 @@
     all.forEach((e) => { e.style.outline = ''; });
     hit.forEach((e) => { e.style.outline = '3px solid #e74c3c'; });
     // 載入逾時或中途停止時，結果只含已載入的部分，要講清楚，免得以為整份清單都檢查過了
-    const partial = complete ? '' : '注意：清單沒有載入完整，結果只含已載入的部分';
+    const blank = nodes.length - all.length;
+    const notes = [
+      ...(complete ? [] : ['清單沒有載入完整，結果只含已載入的部分']),
+      ...(blank ? [`有 ${blank} 部影片還沒有資料，沒有檢查到`] : []),
+    ];
+    const partial = notes.length ? '注意：' + notes.join('；') : '';
     const watchedN = hit.filter((e) => info(e.data).watched > 0).length;
     say(`已載入 ${all.length} 部${onlyOldest ? '（只載入需要的部分）' : ''}，符合 ${hit.length} 部（紅框），其中有看過 ${watchedN} 部${partial && '。' + partial}`);
     return { hit, ordered, partial };

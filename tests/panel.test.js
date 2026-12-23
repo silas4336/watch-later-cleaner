@@ -1430,3 +1430,11 @@ test('清單下面還有「載入更多」、但裡面的欄位改名讀不到�
   await p.$('prev').onclick();
   assert.match(p.status(), /符合 1 部.*注意：清單沒有載入完整/);
 });
+
+test('有影片元件還沒有資料：沒檢查到的部數要講明，不能說成整份都檢查過了', async () => {
+  const p = boot();
+  p.rows[1].data = undefined;
+  p.set({ watch: 'unseen' });
+  await p.$('prev').onclick();
+  assert.match(p.status(), /^已載入 4 部，符合 4 部.*注意：有 1 部影片還沒有資料，沒有檢查到/);
+});
