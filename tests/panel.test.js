@@ -1620,3 +1620,13 @@ test('同一個帳號開好幾個分頁、讀不到帳號、localStorage 被封�
     assert.equal(p.sent.length, 1, p.status());
   }
 });
+
+test('匯出 CSV 時清單沒有載入完整：結果要說，不能讓人以為備份是完整的', async () => {
+  for (const [continuation, re] of [[true, /^已匯出 5 部。注意：清單沒有載入完整/], [false, /^已匯出 5 部$/]]) {
+    const p = boot({ continuation });
+    Object.assign(p.ctx, { Blob, URL: { createObjectURL: () => 'blob:x', revokeObjectURL() {} } });
+    p.set({ watch: 'unseen' });
+    await p.$('csv').onclick();
+    assert.match(p.status(), re);
+  }
+});

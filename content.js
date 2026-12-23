@@ -579,7 +579,7 @@
   };
 
   $('csv').onclick = run(async () => {
-    const { hit } = await select(filters());
+    const { hit, partial } = await select(filters());
     if (!hit.length) return;
     if (stop) return say('已停止，沒有匯出');
     const rows = hit.map((e) => {
@@ -590,7 +590,8 @@
     const url = URL.createObjectURL(blob);
     h('a', { href: url, download: `watch-later-${Date.now()}.csv` }).click();
     setTimeout(() => URL.revokeObjectURL(url), 60000);
-    say(`已匯出 ${hit.length} 部`);
+    // 匯出常被當成刪除前的備份：載入不完整的提醒不能被這句蓋掉
+    say(`已匯出 ${hit.length} 部${partial && '。' + partial}`);
   });
 
   $('del').onclick = run(async () => {
