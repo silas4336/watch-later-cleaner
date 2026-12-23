@@ -1318,3 +1318,19 @@ test('換排序後只有第一部有資料、而且順序沒變：仍要確認�
   assert.deepEqual(ids(p), []);
   assert.match(p.status(), /^錯誤：無法確認清單是不是「最舊在前」/);
 });
+
+test('看不出有沒有看過（觀看進度的欄位缺了或改名）：「沒看過」不選，其他條件照常', async () => {
+  const p = boot({ n: 4 });
+  p.rows[0].data.thumbnailOverlays = [{ thumbnailOverlayResumePlaybackRenderer: {} }];
+  delete p.rows[1].data.thumbnailOverlays;
+  p.set({ ...REAL, watch: 'unseen' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s2', 's3']);
+  for (const watch of ['seen', 'done']) {
+    const q = boot({ n: 1 });
+    q.rows[0].data.thumbnailOverlays = [{ thumbnailOverlayResumePlaybackRenderer: {} }];
+    q.set({ ...REAL, watch });
+    await q.$('del').onclick();
+    assert.deepEqual(ids(q), []);
+  }
+});

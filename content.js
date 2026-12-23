@@ -254,8 +254,13 @@
     title: runs(d.title),
     channel: runs(d.shortBylineText),
     seconds: +d.lengthSeconds || null,
-    // 「已觀看」標記一定附帶百分比，所以只看百分比
-    watched: d.thumbnailOverlays?.find((o) => o.thumbnailOverlayResumePlaybackRenderer)?.thumbnailOverlayResumePlaybackRenderer.percentDurationWatched ?? 0,
+    // 「已觀看」標記一定附帶百分比，所以只看百分比。有標記卻沒有百分比、或整個標記欄位都沒有時是 null（看不出來），
+    // 不能當成 0：YouTube 改格式時，「沒看過」會選中看過的影片
+    watched: (() => {
+      if (!Array.isArray(d.thumbnailOverlays)) return null;
+      const o = d.thumbnailOverlays.find((x) => x?.thumbnailOverlayResumePlaybackRenderer);
+      return o ? o.thumbnailOverlayResumePlaybackRenderer.percentDurationWatched ?? null : 0;
+    })(),
     ageDays: (() => {
       const m = runs(d.videoInfo).match(AGE_RE);
       return m ? m[1] * UNIT[m[2].toLowerCase()] : null;
