@@ -138,6 +138,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     document,
     location: page.location,
     get ytcfg() { return page.account === null ? undefined : { get: (k) => (k === 'DATASYNC_ID' ? page.account : undefined) }; },
+    navigation: { addEventListener(type, fn) { (listeners[type] ??= []).push(fn); } },
     sessionStorage: {},
     localStorage: browser.localStorage,
     navigator: { locks: browser.locks },
@@ -175,7 +176,9 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   // waits：content.js 要求過的等待毫秒數（縮短前）
   // 使用者點了頁面上的東西（例如 YouTube 自己的排序選單）
   const pageClick = () => { for (const fn of listeners.click ?? []) fn({ isTrusted: true, target: body }); };
-  return { pageClick, userEdit, waits, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
+  // 上一頁／下一頁：瀏覽器先發 navigate（網址還是舊的），再換網址，影片之後才由 YouTube 換掉
+  const back = (search) => { for (const fn of listeners.navigate ?? []) fn({ navigationType: 'traverse' }); page.location.search = search; };
+  return { back, pageClick, userEdit, waits, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
 }
 
 test('只在播放清單頁掛上面板，面板狀態列是 aria-live', () => {
@@ -1749,4 +1752,24 @@ test('換到別份清單、影片只換了一部分：上一份清單留下的�
   p.pageClick();
   await p.$('del').onclick();
   assert.deepEqual(p.sent.map((e) => [e.playlistId, e.actions.length]), [['OTHER', 5]]);
+});
+
+test('最後一次點擊後才載入的失效影片，按上一頁換清單、影片只換了一部分：不能送到新清單', async () => {
+  const p = boot();
+  p.pageClick();
+  // 捲到底多載入一部失效影片，沒有清單欄位
+  p.rows.push(makeRow(video(5, null)));
+  p.back('?list=OTHER');
+  p.rows.slice(0, 5).forEach((r, i) => { r.data = video(i + 11, 'OTHER'); });
+  // 按「刪除」本身也是一次點擊
+  p.pageClick();
+  p.set({ ...REAL, kw: 'title' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 0);
+  assert.match(p.status(), /^錯誤：畫面上還是別份清單的影片/);
+  // 換完之後照常；這份清單自己的失效影片也能刪
+  p.rows[5].data = video(10, null);
+  p.pageClick();
+  await p.$('del').onclick();
+  assert.deepEqual(p.sent.map((e) => [e.playlistId, e.actions.length]), [['OTHER', 6]]);
 });

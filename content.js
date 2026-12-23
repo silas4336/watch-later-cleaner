@@ -248,13 +248,19 @@
   // 使用者用 YouTube 的選單換排序時，標籤可能先變、清單晚一點才換。每次點擊前記下當時的標籤與影片，
   // 標籤變了、畫面上卻還有點擊前的影片，就還不能信標籤
   let beforeClick = null;
-  // 每份影片資料第一次看到時在哪份清單（點進別份清單的那一下也會記到）。失效影片可能沒有清單欄位，
+  // 每份影片資料第一次看到時在哪份清單（點擊時、以及離開這份清單前都會記）。失效影片可能沒有清單欄位，
   // 換清單時影片只換了一部分的話，要靠它認出上一份清單留下來的
   const seenIn = new WeakMap();
+  const noteSeen = () => {
+    if (location.pathname !== '/playlist') return;
+    items().forEach((e) => { if (!seenIn.has(e.data)) seenIn.set(e.data, listId()); });
+  };
+  // 按上一頁、下一頁沒有點擊，最後一次點擊之後才載入的影片會漏記。navigate 事件在網址換掉之前發出，這時畫面上的都還是舊清單的
+  navigation.addEventListener('navigate', noteSeen);
   const chipAhead = () => beforeClick !== null && beforeClick.chip !== sortChip() && items().some((e) => beforeClick.data.has(e.data));
   document.addEventListener('click', () => {
     if (location.pathname !== '/playlist') return;
-    items().forEach((e) => { if (!seenIn.has(e.data)) seenIn.set(e.data, listId()); });
+    noteSeen();
     if (chipAhead()) return;
     beforeClick = { chip: sortChip(), data: new Set(items().map((e) => e.data)) };
   }, true);
