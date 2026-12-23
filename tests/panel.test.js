@@ -1408,3 +1408,16 @@ test('標題或頻道讀不出來（欄位改名）：有設「排除（保留�
   await q.$('del').onclick();
   assert.deepEqual(ids(q), ['s0', 's1', 's2', 's3']);
 });
+
+test('第一次沒收到結果、重試時登入過期（HTTP 401）：錯誤訊息仍要說那幾部可能已經移除', async () => {
+  const p = boot({ noReply: [1], https: [401], reply: () => ({ error: { code: 401 } }), fast: true });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 2);
+  assert.match(p.status(), /^錯誤：沒有權限修改這份清單（HTTP 401）。已移除 0 部。另有 2 部已送出但沒有收到結果/);
+  // 一開始就沒有權限：伺服器沒有執行，不說結果不明
+  const q = boot({ https: [401], reply: () => ({ error: { code: 401 } }) });
+  q.set({ ...REAL, oldest: '2' });
+  await q.$('del').onclick();
+  assert.equal(q.status(), '錯誤：沒有權限修改這份清單（HTTP 401）。已移除 0 部。');
+});

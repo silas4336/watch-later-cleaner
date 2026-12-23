@@ -573,7 +573,9 @@
       // 沒有收到結果（逾時、回應不是 JSON）時伺服器可能已經刪了，一樣要重新整理才能再選
       if (!res.status) markDirty(pid);
       // 沒有結果的那次之後，重試得到明確的失敗也不能證明那次沒刪到（影片已經不在時，重試本來就會失敗），要成功才算有結果
-      if (!res.status) unknown = left;
+      // 沒有權限（401／403）是伺服器沒有執行，不算結果不明；但更早那次沒收到結果的仍然要說
+      const denied = res.http === 401 || res.http === 403;
+      if (!res.status && !denied) unknown = left;
       else if (res.status === 'STATUS_SUCCEEDED') unknown = [];
       if (res.unsure) {
         throw new Error(`無法確認這一批 ${left.length} 部的結果（可能已經移除），已停止。之前已移除 ${done} 部。請重新整理頁面，用上方總數核對`);
@@ -587,9 +589,9 @@
         delay = pace * (1 + Math.random() * 0.2);
         retry = 0;
         say(`已移除 ${done} / ${hit.length}`);
-      } else if (res.http === 401 || res.http === 403) {
+      } else if (denied) {
         // 沒有權限（不是自己的清單或登出了），重試也不會成功
-        throw new Error(`沒有權限修改這份清單（HTTP ${res.http}）。已移除 ${done} 部。`);
+        throw new Error(`沒有權限修改這份清單（HTTP ${res.http}）。已移除 ${done} 部。${lostNote()}`);
       } else {
         // 退避後重試同一批，太久就放棄
         const next = backoff(retry);
