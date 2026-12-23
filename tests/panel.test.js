@@ -1387,3 +1387,24 @@ test('切換排序時只有第一部先有資料：之後使用者換了排序�
   await p.$('del').onclick();
   assert.deepEqual(ids(p), ['s0', 's1']);
 });
+
+test('標題或頻道讀不出來（欄位改名）：有設「排除（保留）含」時不選，免得刪掉該保留的影片', async () => {
+  const make = () => {
+    const p = boot({ n: 4 });
+    // 該保留的影片，標題換成沒見過的格式
+    p.rows[0].data.title = { content: '演唱會' };
+    delete p.rows[1].data.shortBylineText;
+    // 失效的影片本來就沒有頻道，標題讀得到就照常
+    Object.assign(p.rows[2].data, { shortBylineText: undefined, isPlayable: false });
+    return p;
+  };
+  const p = make();
+  p.set({ ...REAL, oldest: '4', nokw: '演唱會' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s2', 's3']);
+  // 沒設保護條件就不受影響
+  const q = make();
+  q.set({ ...REAL, oldest: '4' });
+  await q.$('del').onclick();
+  assert.deepEqual(ids(q), ['s0', 's1', 's2', 's3']);
+});

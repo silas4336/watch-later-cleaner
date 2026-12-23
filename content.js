@@ -303,7 +303,8 @@
     const hay = [fold(v.title), fold(v.channel)];
     const has = (k) => hay.some((s) => s.includes(k));
     if (f.kw.length && !f.kw.some(has)) return false;
-    if (f.nokw.length && f.nokw.some(has)) return false;
+    // 標題或頻道讀不出來（例如 YouTube 改欄位）就無法確認是不是該保留的，不選；失效的影片本來就沒有頻道，只看標題
+    if (f.nokw.length && (!hay[0].trim() || (!hay[1].trim() && v.playable) || f.nokw.some(has))) return false;
     if (f.age && !(v.ageDays > f.age)) return false;
     // 直播、首播等沒有長度（null），不能當成 0 秒而被「長度小於」選中
     if (f.shorter && !(v.seconds != null && v.seconds < f.shorter * 60)) return false;
