@@ -1630,3 +1630,22 @@ test('匯出 CSV 時清單沒有載入完整：結果要說，不能讓人以為
     assert.match(p.status(), re);
   }
 });
+
+// setVideoId 在不同清單之間會重複：上一份清單留下的那一部送到這份清單，會刪到沒選過的影片
+test('換到別份清單、影片只換了一部分：上一份清單留下的失效影片（沒有清單欄位）不能送到新清單', async () => {
+  const p = boot();
+  delete p.rows[0].data.navigationEndpoint;
+  p.pageClick();
+  p.page.location.search = '?list=OTHER';
+  p.rows.slice(1).forEach((r, i) => { r.data = video(i + 11, 'OTHER'); });
+  p.pageClick();
+  p.set({ ...REAL, kw: 'title' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 0);
+  assert.match(p.status(), /^錯誤：畫面上還是別份清單的影片/);
+  // 換完之後照常；這份清單自己的失效影片也能刪
+  p.rows[0].data = video(10, null);
+  p.pageClick();
+  await p.$('del').onclick();
+  assert.deepEqual(p.sent.map((e) => [e.playlistId, e.actions.length]), [['OTHER', 5]]);
+});

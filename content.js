@@ -213,9 +213,14 @@
   // 使用者用 YouTube 的選單換排序時，標籤可能先變、清單晚一點才換。每次點擊前記下當時的標籤與影片，
   // 標籤變了、畫面上卻還有點擊前的影片，就還不能信標籤
   let beforeClick = null;
+  // 每份影片資料第一次看到時在哪份清單（點進別份清單的那一下也會記到）。失效影片可能沒有清單欄位，
+  // 換清單時影片只換了一部分的話，要靠它認出上一份清單留下來的
+  const seenIn = new WeakMap();
   const chipAhead = () => beforeClick !== null && beforeClick.chip !== sortChip() && items().some((e) => beforeClick.data.has(e.data));
   document.addEventListener('click', () => {
-    if (location.pathname !== '/playlist' || chipAhead()) return;
+    if (location.pathname !== '/playlist') return;
+    items().forEach((e) => { if (!seenIn.has(e.data)) seenIn.set(e.data, listId()); });
+    if (chipAhead()) return;
     beforeClick = { chip: sortChip(), data: new Set(items().map((e) => e.data)) };
   }, true);
   // 現在是不是「最舊在前」，只信兩種看得到的證據：我們自己切換並確認過之後順序沒變，或畫面上的排序標籤。
@@ -468,7 +473,8 @@
   // 畫面上的影片要真的屬於正在處理的這份清單
   const assertOwned = (rows) => {
     const owners = rows.map((e) => e.data.navigationEndpoint?.watchEndpoint?.playlistId);
-    if (owners.some((id) => id && id !== runList)) {
+    const left = rows.some((e, i) => !owners[i] && seenIn.has(e.data) && seenIn.get(e.data) !== runList);
+    if (left || owners.some((id) => id && id !== runList)) {
       throw new Error('畫面上還是別份清單的影片，請等頁面載入完或重新整理後再試');
     }
     // 個別影片（例如已失效的）可能沒有這個欄位，只要同一批裡有別部能證明是這份清單就放行；一部都證明不了就不刪
