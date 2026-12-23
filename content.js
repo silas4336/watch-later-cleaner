@@ -596,9 +596,9 @@
       // 沒有收到結果（逾時、回應不是 JSON）時伺服器可能已經刪了，一樣要重新整理才能再選
       if (!res.status) markDirty(pid);
       // 沒有結果的那次之後，重試得到明確的失敗也不能證明那次沒刪到（影片已經不在時，重試本來就會失敗），要成功才算有結果
-      // 沒有權限（401／403）是伺服器沒有執行，不算結果不明；但更早那次沒收到結果的仍然要說
+      // 沒有權限（401／403）或被限速（429）是伺服器沒有執行，不算結果不明；但更早那次沒收到結果的仍然要說
       const denied = res.http === 401 || res.http === 403;
-      if (!res.status && !denied) unknown = left;
+      if (!res.status && !denied && res.http !== 429) unknown = left;
       else if (res.status === 'STATUS_SUCCEEDED') unknown = [];
       if (res.unsure) {
         throw new Error(`無法確認這一批 ${left.length} 部的結果（可能已經移除），已停止。之前已移除 ${done} 部。請重新整理頁面，用上方總數核對`);

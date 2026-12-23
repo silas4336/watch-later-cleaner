@@ -1525,3 +1525,16 @@ test('還在等影片資料填齊時按停止或離開清單：不能接著送�
     assert.match(p.status(), /已停止，沒有刪除任何影片/);
   }
 });
+
+test('被限速（HTTP 429）是伺服器沒有執行：停止或放棄時不能說那幾部「可能也移除了」', async () => {
+  const reply = () => ({ error: { code: 429 } });
+  const long = boot({ https: [429], headers: { 1: { 'retry-after': '7200' } }, reply });
+  long.set({ ...REAL, oldest: '2' });
+  await long.$('del').onclick();
+  assert.equal(long.status(), '錯誤：YouTube 要求等 120 分鐘再試，已停止。已移除 0 部。請之後重新整理頁面再繼續');
+  // 更早那次沒收到結果的，後來被限速仍然要說
+  const lost = boot({ noReply: [1], https: [429], headers: { 2: { 'retry-after': '7200' } }, reply, fast: true });
+  lost.set({ ...REAL, oldest: '2' });
+  await lost.$('del').onclick();
+  assert.match(lost.status(), /已移除 0 部。另有 2 部已送出但沒有收到結果/);
+});
