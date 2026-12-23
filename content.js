@@ -496,7 +496,14 @@
     if (ordered && sortedHead) sortedHead = order();
     // 還沒有資料的元件：算「最舊 N 部」時佔名額，算「保留最新 N 部」時不佔，兩邊都寧可少刪
     let newer = all.length;
-    const hit = nodes.filter((e, i) => e.data?.videoId && matches(info(e.data), i, i + newer--, f));
+    // undated：其他條件都符合、只因為讀不出發布時間而沒選的部數（多半是介面語言不支援）
+    let undated = 0;
+    const hit = nodes.filter((e, i) => {
+      if (!e.data?.videoId) return false;
+      const v = info(e.data), n = i + newer--;
+      if (f.age && v.ageDays === null && matches(v, i, n, { ...f, age: 0 })) undated++;
+      return matches(v, i, n, f);
+    });
     all.forEach((e) => { e.style.outline = ''; });
     hit.forEach((e) => { e.style.outline = '3px solid #e74c3c'; });
     // 載入逾時或中途停止時，結果只含已載入的部分，要講清楚，免得以為整份清單都檢查過了
@@ -504,6 +511,7 @@
     const notes = [
       ...(complete ? [] : ['清單沒有載入完整，結果只含已載入的部分']),
       ...(blank ? [`有 ${blank} 部影片還沒有資料，沒有檢查到`] : []),
+      ...(undated ? [`有 ${undated} 部讀不出發布時間，沒有選（只支援中文、英文、日文介面）`] : []),
     ];
     const partial = notes.length ? '注意：' + notes.join('；') : '';
     const watchedN = hit.filter((e) => info(e.data).watched > 0).length;

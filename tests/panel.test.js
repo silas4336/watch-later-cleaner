@@ -1549,3 +1549,29 @@ test('送出第二批時 YouTube 元件出錯或不見了：要說之前已移�
   assert.equal(p.sent.length, 2);
   assert.match(p.status(), /請重新整理頁面再操作/);
 });
+
+test('介面語言不支援、讀不出發布時間：「發布超過 N 天」不選，但要說有幾部沒辦法判斷', async () => {
+  const p = boot();
+  p.rows.forEach((r, i) => { if (i > 1) r.data.videoInfo = { runs: [{ text: 'hace 3 años' }] }; });
+  p.set({ age: '30' });
+  await p.$('prev').onclick();
+  assert.match(p.status(), /符合 2 部.*有 3 部讀不出發布時間/);
+  // 本來就不符合其他條件的不算；沒用這個條件時不提
+  p.set({ age: '30', kw: 'title 4' });
+  await p.$('prev').onclick();
+  assert.match(p.status(), /符合 0 部.*有 1 部讀不出發布時間/);
+  p.set({ age: '', kw: 'title' });
+  await p.$('prev').onclick();
+  assert.match(p.status(), /符合 5 部/);
+  assert.doesNotMatch(p.status(), /發布時間/);
+});
+
+test('等換排序時按停止：說已停止，不刪也不再換第二次排序', async () => {
+  let sorts = 0;
+  const p = boot({ sortIdx: 1, onSort: () => { sorts++; p.$('stop').onclick(); } });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.equal(p.status(), '錯誤：已停止，沒有刪除任何影片');
+  assert.equal(sorts, 1);
+  assert.equal(p.sent.length, 0);
+});
