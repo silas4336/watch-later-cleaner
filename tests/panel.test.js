@@ -1484,3 +1484,44 @@ for (const [name, http, headers, msg] of [
   assert.equal(p.sent.length, 2);
   assert.match(p.status(), msg);
 });
+
+test('最後一頁的影片資料分幾次填進來：等填齊再選，不漏掉後面幾部', async () => {
+  let more = true;
+  const p = boot({ n: 2, continuation: () => more, onLoad: (rows) => {
+    more = false;
+    const add = [2, 3, 4].map((i) => makeRow(video(i)));
+    const later = add.slice(1).map((r) => [r, r.data]);
+    later.forEach(([r]) => { r.data = undefined; });
+    rows.push(...add);
+    setTimeout(() => later.forEach(([r, d]) => { r.data = d; }), 1);
+  } });
+  p.set({ ...REAL, kw: 'title' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1', 's2', 's3', 's4']);
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 5 部。');
+});
+
+test('按下時第一部的資料還沒填進來、載入途中才填好：不能誤報「清單順序變了」', async () => {
+  const p = boot();
+  const d = p.rows[0].data;
+  p.rows[0].data = undefined;
+  setTimeout(() => { p.rows[0].data = d; }, 1);
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1']);
+});
+
+test('還在等影片資料填齊時按停止或離開清單：不能接著送出換排序', async () => {
+  for (const act of [(p) => p.$('stop').onclick(), (p) => p.navigate('?list=OTHER')]) {
+    let sorts = 0;
+    const p = boot({ sortIdx: 0, onSort: () => { sorts++; } });
+    p.rows[0].data = undefined;
+    p.set({ ...REAL, oldest: '2' });
+    const running = p.$('del').onclick();
+    act(p);
+    await running;
+    assert.equal(sorts, 0);
+    assert.equal(p.sent.length, 0);
+    assert.match(p.status(), /已停止，沒有刪除任何影片/);
+  }
+});

@@ -170,6 +170,8 @@
   const order = () => items().map((e) => e.data.setVideoId);
   // 元件已經在畫面上、資料還沒填進來
   const hasBlank = () => $$(ITEM).length > items().length;
+  // 等資料填齊；有的一直填不進來也只等 10 秒，照有資料的算
+  const filled = () => waitFor(() => !hasBlank(), 10000);
   // 比整段順序而不是只比第一部：換成「手動」或「發布日期（最舊）」時，第一部可能剛好相同
   const startsWith = (head) => { const now = order(); return head.every((id, i) => now[i] === id); };
   const text = (e) => e?.textContent?.replace(/\s+/g, ' ').trim() || '';
@@ -209,7 +211,7 @@
     app().resolveCommand(ep);
     const changed = await waitFor(() => { const now = items(); return now.length > 0 && !now.some((e) => old.has(e.data)); });
     // 資料可能分幾次填進來，先等齊再比順序；等不到就照有資料的比，比不出來由 reordered 擋下
-    if (changed) await waitFor(() => !hasBlank(), 10000);
+    if (changed) await filled();
     if (stop) throw new Error('已停止，沒有刪除任何影片');
     // 沒等到清單換掉就不能當成「最舊在前」：照舊順序算「最舊 N 部」會選到別的影片
     if (!changed) throw new Error('切換排序逾時，沒有刪除任何影片。請重新整理頁面後再試');
@@ -262,6 +264,8 @@
       app().resolveCommand(c);
       if (!(await waitFor(() => loaded() > n, 30000))) break;
     }
+    // 最後一頁的資料可能只填了一部分，不等的話後面幾部會漏掉
+    if (!stop) await filled();
     // 還有「載入更多」的元件就不算載入完，就算裡面的指令讀不到（例如 YouTube 改欄位）
     return loaded() >= need || !$$('ytd-continuation-item-renderer').length;
   }
@@ -458,6 +462,10 @@
     if (!sortItems().length) throw new Error('這頁不是可編輯的播放清單');
     // 只有這兩個條件看順序；其他條件不必動使用者的排序設定，認不得排序選項的介面語言也能用
     const ordered = Boolean(f.oldest || f.keep);
+    // 開頭那幾部的資料晚一點才填進來時，下面記的順序會少了它們，之後就會誤報「順序變了」
+    await filled();
+    // 等的時候按了停止或離開清單：不能再去動使用者的排序
+    if (stop && ordered) throw new Error('已停止，沒有刪除任何影片');
     const head = ordered ? await sortOldestFirst(say) : order();
     // 只限「刪除最舊 N 部」時，最上面 N 部就夠了，不必載入整份清單
     const onlyOldest = f.oldest && !f.keep;
