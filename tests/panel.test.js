@@ -1438,3 +1438,33 @@ test('有影片元件還沒有資料：沒檢查到的部數要講明，不能�
   await p.$('prev').onclick();
   assert.match(p.status(), /^已載入 4 部，符合 4 部.*注意：有 1 部影片還沒有資料，沒有檢查到/);
 });
+
+// ---- 第八輪：換排序時影片資料分幾次填進來
+for (const [name, blank] of [
+  ['只有第二部先有資料', (rows) => [rows[0], ...rows.slice(2)]],
+  ['第一部一直沒有資料', (rows) => [rows[0]]],
+]) test(`排序指令沒生效、重新載入後${name}：對不出順序有沒有變，不能當成「換成最舊在前」`, async () => {
+  const p = boot({ sortIdx: 1, onSort: (rows) => {
+    refill(rows, NEWEST);
+    const later = blank(rows).map((r) => [r, r.data]);
+    later.forEach(([r]) => { r.data = undefined; });
+    // 第一部的資料一直沒來，其他的晚一點才填進來
+    setTimeout(() => later.forEach(([r, d]) => { if (r !== rows[0]) r.data = d; }), 1);
+  } });
+  refill(p.rows, NEWEST);
+  p.set({ ...REAL, oldest: '3' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：無法確認清單是不是「最舊在前」/);
+});
+
+test('切換排序前第一部還沒有資料、排序指令又沒生效：不能當成「換成最舊在前」', async () => {
+  const p = boot({ sortIdx: 1, onSort: (rows) => refill(rows, NEWEST) });
+  refill(p.rows, NEWEST);
+  // 按下時只有第二部有資料
+  p.rows.forEach((r, i) => { if (i !== 1) r.data = undefined; });
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：無法確認清單是不是「最舊在前」/);
+});
