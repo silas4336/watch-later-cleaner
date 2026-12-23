@@ -1344,3 +1344,25 @@ test('排序指令沒生效、但重新載入時最上面剛好多了一部新�
   assert.deepEqual(ids(p), []);
   assert.match(p.status(), /^錯誤：無法確認清單是不是「最舊在前」/);
 });
+
+test('使用者剛用 YouTube 的選單換成最舊在前、標籤先變而清單還沒換：不能照舊順序刪', async () => {
+  const p = boot({ sortIdx: 1, onSort: sorter() });
+  refill(p.rows, NEWEST);
+  p.pageClick();
+  p.chips[0].textContent = '新增日期（最舊）';
+  // 清單還沒換好時又點了頁面別的地方
+  p.pageClick();
+  p.set({ ...REAL, oldest: '2' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1']);
+  // 清單已經換好就直接信標籤，不多切一次
+  const log = [];
+  const q = boot({ sortIdx: 1, onSort: sorter(log) });
+  refill(q.rows, NEWEST);
+  q.pageClick();
+  q.chips[0].textContent = '新增日期（最舊）';
+  refill(q.rows, OLDEST);
+  q.set({ ...REAL, oldest: '2' });
+  await q.$('del').onclick();
+  assert.deepEqual([ids(q), log], [['s0', 's1'], []]);
+});

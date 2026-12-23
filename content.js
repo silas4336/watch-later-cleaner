@@ -171,14 +171,27 @@
   // 比整段順序而不是只比第一部：換成「手動」或「發布日期（最舊）」時，第一部可能剛好相同
   const startsWith = (head) => { const now = order(); return head.every((id, i) => now[i] === id); };
   const text = (e) => e?.textContent?.replace(/\s+/g, ' ').trim() || '';
+  // 畫面上的排序標籤；沒有或不只一個像的是 null
+  const sortChip = () => {
+    const titles = sortItems().map((s) => s.title);
+    const chips = $$('chip-bar-view-model chip-view-model').map(text).filter((c) => titles.includes(c));
+    return chips.length === 1 ? chips[0] : null;
+  };
+  // 使用者用 YouTube 的選單換排序時，標籤可能先變、清單晚一點才換。每次點擊前記下當時的標籤與影片，
+  // 標籤變了、畫面上卻還有點擊前的影片，就還不能信標籤
+  let beforeClick = null;
+  const chipAhead = () => beforeClick !== null && beforeClick.chip !== sortChip() && items().some((e) => beforeClick.data.has(e.data));
+  document.addEventListener('click', () => {
+    if (location.pathname !== '/playlist' || chipAhead()) return;
+    beforeClick = { chip: sortChip(), data: new Set(items().map((e) => e.data)) };
+  }, true);
   // 現在是不是「最舊在前」，只信兩種看得到的證據：我們自己切換並確認過之後順序沒變，或畫面上的排序標籤。
   // 不看隱藏資料的 selected：使用者從下拉選單換排序後它不會更新，照過期的值算「最舊 N 部」會刪到最新的 N 部
   const knownOldest = () => {
     if (sortedHead?.length && startsWith(sortedHead)) return true;
-    if (chipStale) return false;
-    const titles = sortItems().map((s) => s.title);
-    const chips = $$('chip-bar-view-model chip-view-model').map(text).filter((c) => titles.includes(c));
-    return chips.length === 1 && titleIs(OLDEST, chips[0]);
+    if (chipStale || chipAhead()) return false;
+    const chip = sortChip();
+    return chip !== null && titleIs(OLDEST, chip);
   };
   // 送出排序指令，等畫面上原本的影片資料全部換掉（只看第一部的話，新舊混在一起時就會誤以為換好了）
   async function applySort(which) {
