@@ -255,7 +255,8 @@
       app().resolveCommand(c);
       if (!(await waitFor(() => loaded() > n, 30000))) break;
     }
-    return loaded() >= need || !more();
+    // 還有「載入更多」的元件就不算載入完，就算裡面的指令讀不到（例如 YouTube 改欄位）
+    return loaded() >= need || !$$('ytd-continuation-item-renderer').length;
   }
 
   // ---- 每部影片的欄位（都從 .data 讀，與介面語言無關，只有發布時間是文字）

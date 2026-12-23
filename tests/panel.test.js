@@ -1421,3 +1421,12 @@ test('第一次沒收到結果、重試時登入過期（HTTP 401）：錯誤訊
   await q.$('del').onclick();
   assert.equal(q.status(), '錯誤：沒有權限修改這份清單（HTTP 401）。已移除 0 部。');
 });
+
+// ---- 第七輪：回應格式變化、結果不明、排序方向
+test('清單下面還有「載入更多」、但裡面的欄位改名讀不到：不能說整份都檢查過了', async () => {
+  const p = boot({ continuation: true });
+  p.ctx.document.querySelector('ytd-continuation-item-renderer').data = { continuationCommand: {} };
+  p.set({ kw: 'title 1' });
+  await p.$('prev').onclick();
+  assert.match(p.status(), /符合 1 部.*注意：清單沒有載入完整/);
+});
