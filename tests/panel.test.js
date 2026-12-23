@@ -1538,3 +1538,14 @@ test('被限速（HTTP 429）是伺服器沒有執行：停止或放棄時不能
   await lost.$('del').onclick();
   assert.match(lost.status(), /已移除 0 部。另有 2 部已送出但沒有收到結果/);
 });
+
+test('送出第二批時 YouTube 元件出錯或不見了：要說之前已移除幾部、這一批結果不明，也要先重新整理才能再選', async () => {
+  const p = boot({ onEdit: (ep, page, k) => { if (k === 2) throw new Error('boom'); } });
+  p.set({ ...REAL, oldest: '4', size: '2' });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 2);
+  assert.match(p.status(), /^錯誤：無法確認這一批 2 部的結果（可能已經移除），已停止。之前已移除 2 部。/);
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 2);
+  assert.match(p.status(), /請重新整理頁面再操作/);
+});

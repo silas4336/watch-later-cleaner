@@ -152,10 +152,16 @@
     };
     const t = setTimeout(() => w.settle(w.seen ? { timeout: true } : { unsure: true }), 60000);
     waiter = w;
-    app().resolveCommand({
-      commandMetadata: { webCommandMetadata: { sendPost: true, apiUrl: EDIT_API } },
-      playlistEditEndpoint: { playlistId: pid, actions: ids.map((setVideoId) => ({ setVideoId, action: 'ACTION_REMOVE_VIDEO' })) },
-    });
+    try {
+      app().resolveCommand({
+        commandMetadata: { webCommandMetadata: { sendPost: true, apiUrl: EDIT_API } },
+        playlistEditEndpoint: { playlistId: pid, actions: ids.map((setVideoId) => ({ setVideoId, action: 'ACTION_REMOVE_VIDEO' })) },
+      });
+    } catch (e) {
+      // 頁面元件不見了或 YouTube 自己出錯：不知道送出去了沒有，照「結果不明」停下，之前移除了幾部才不會漏報
+      console.error('[WL cleaner] 送出移除指令時出錯', e);
+      w.settle({ unsure: true });
+    }
   });
 
   // ---- 排序：隱藏的 sort 元件列出所有選項（標題＋送出用的 endpoint）
