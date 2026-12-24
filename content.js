@@ -52,39 +52,8 @@
   // 每個帳號、頻道的稍後觀看 ID 都是 WL，setVideoId 在不同清單之間又會重複：別的分頁換了帳號之後，
   // 這一頁照送的話，移除的可能是新帳號的影片。每一頁載入時記下帳號，最晚向 YouTube 要的那一頁和自己不同就要重新整理。
   // 確認不了的（這一頁或最後載入的那一頁讀不到帳號、localStorage 不能用）一律不送出刪除；預覽、模擬、匯出不會改到清單，照常能用
-  const ACCOUNT_KEY = 'wlCleaner:account';
-  // 沒登入、或 YouTube 改了欄位名稱時是 null
-  const account = () => {
-    const id = window.ytcfg?.get?.('DATASYNC_ID');
-    return typeof id === 'string' && /[^|\s]/.test(id) ? id : null;
-  };
-  const readMark = () => {
-    const raw = localStorage.getItem(ACCOUNT_KEY);
-    try {
-      const m = JSON.parse(raw);
-      return typeof m === 'object' ? m : null;
-    } catch (e) {
-      console.warn('[WL cleaner] 看不懂帳號記號', raw, e);
-      return null;
-    }
-  };
-  // 這一頁是什麼時候向 YouTube 要的，帳號以那時為準。不看腳本執行的先後：換帳號前就開始載入的頁面可能比較慢，
-  // 會把新帳號的記號蓋回舊的。也不用開始導覽的時間：換帳號會先經過幾次轉址，requestStart 是最後那次請求
-  const nav = performance.getEntriesByType('navigation')[0];
-  const servedAt = bornAt + (nav?.requestStart || nav?.fetchStart || 0);
-  // 讀不到帳號也要記（id 是 null）：可能就是換了帳號，早就開著的分頁不能當成沒換
-  const claim = (id) => {
-    try {
-      const at = readMark()?.at;
-      // 比現在還晚的是時鐘被往回調過，不算，否則怎麼重新整理都不能用
-      if (at > servedAt && at <= Date.now()) return;
-      localStorage.setItem(ACCOUNT_KEY, JSON.stringify({ id, at: servedAt }));
-    } catch (e) {
-      console.warn('[WL cleaner] 無法通知其他分頁目前的帳號', e);
-      // 空間滿了寫不進去時還刪得掉：拿掉舊記號，早就開著的分頁才不會以為帳號沒換
-      try { localStorage.removeItem(ACCOUNT_KEY); } catch (e2) { console.warn('[WL cleaner] 也拿不掉舊的帳號記號', e2); }
-    }
-  };
+  // 讀寫記號在 account.js（document_start 就執行）
+  const { account, readMark, claim } = window.__wlAccount;
   let bornAccount = account();
   claim(bornAccount);
   // 載入當下 ytcfg 還沒準備好的話，讀得到時再補記，不必叫使用者重新整理
@@ -103,6 +72,7 @@
     let mark;
     try { mark = readMark(); } catch (e) { console.warn('[WL cleaner] 讀不到其他分頁的帳號', e); }
     if (!mark) return { why: '瀏覽器沒有存下帳號記號（youtube.com 的網站資料被封鎖、清除或空間滿了），無法確認別的分頁有沒有換過帳號，所以不送出刪除。請重新整理頁面；如果還是這樣，請到瀏覽器設定允許或清除 youtube.com 的網站資料' };
+    if (mark.loading) return { loading: true, why: '之後打開的另一個 YouTube 分頁還沒載入完（或載入到一半就關掉了），無法確認有沒有換過帳號，所以不送出刪除。請重新整理這個頁面再操作' };
     if (mark.id === bornAccount) return null;
     if (mark.id) return { changed: true, why: ACCOUNT_MSG };
     return { why: '之後打開的另一個 YouTube 分頁讀不到登入的帳號，無法確認有沒有換過帳號，所以不送出刪除。請重新整理這個頁面再操作' };
@@ -129,6 +99,18 @@
     mo.observe(document.querySelector('ytd-app') || document.body, { childList: true, subtree: true });
     const t = setTimeout(() => finish(cond()), ms);
     wakers.add(onHalt);
+  });
+
+  // 別的分頁正在載入時，等它讀得到帳號再判斷：多半是同一個帳號，不必叫使用者重新整理。等不到就照「確認不了」處理
+  const accountSettled = () => new Promise((resolve) => {
+    const loading = () => Boolean(accountProblem()?.loading);
+    if (!loading()) return resolve();
+    say('另一個 YouTube 分頁正在載入，等它載入後確認帳號…');
+    const finish = () => { removeEventListener('storage', check); clearTimeout(t); wakers.delete(finish); resolve(); };
+    const check = () => { if (!loading()) finish(); };
+    addEventListener('storage', check);
+    const t = setTimeout(finish, 30000);
+    wakers.add(finish);
   });
 
   // ---- edit_playlist 回應：resolveCommand 不回傳結果，只好從 fetch 讀回應確認 STATUS_SUCCEEDED
@@ -531,12 +513,14 @@
       say(f.nokw.length ? '「排除（保留）含」只會保護影片，請再設定至少一個選取條件' : '請至少設定一個條件');
       return { hit: [] };
     }
-    const checkAccount = () => {
+    const checkAccount = async () => {
+      await accountSettled();
       const problem = accountProblem();
-      if (problem && (deleting || problem.changed)) throw new Error(problem.why);
+      // 已按停止的不會送出，由呼叫端說「已停止」
+      if (problem && ((deleting && !stop) || problem.changed)) throw new Error(problem.why);
       return problem;
     };
-    checkAccount();
+    await checkAccount();
     if (isDirty(listId())) {
       // 從別的頁面點進來時清單可能其實是新的，但 YouTube 也可能沿用快取的舊頁，分不出來就一律要求重新整理
       throw new Error('這個分頁打開之後，這份清單被修改過，畫面上的影片可能是舊的。請重新整理頁面再操作');
@@ -554,7 +538,7 @@
     const onlyOldest = f.oldest && !f.keep;
     const complete = await load(say, onlyOldest ? f.oldest : Infinity);
     // 載入要好幾分鐘，途中換了帳號的話，後面載入的可能是另一個帳號的影片，不能拿來選，也不能匯出當備份
-    const unconfirmed = checkAccount();
+    const unconfirmed = await checkAccount();
     // 載入途中使用者自己移除或搬動了影片：下一頁會跳過影片，位置已經不準
     if (isDirty(runList)) throw new Error('清單在載入途中被修改過，沒有刪除任何影片。請重新整理頁面再操作');
     // 載入途中切走：畫面上已經是別的清單的影片，不能拿來算
@@ -676,6 +660,8 @@
     // 重試送出後才收到上一次遲到的成功：那幾部已經移除了，不管接著是報錯還是停止都要算進去
     const removed = () => done + unknown.filter((id) => isGone(pid, id)).length;
     for (let i = 0; i < hit.length && !stop; ) {
+      if (!dry) await accountSettled();
+      if (stop) break;
       // 網址可能先換了、導覽事件還沒到：每批送出前再確認一次還在原本的清單
       if (!dry && leftRun()) { halt(); break; }
       // 確認框開著、或等下一批的時候，別的分頁都可能換了帳號；確認不了也不送

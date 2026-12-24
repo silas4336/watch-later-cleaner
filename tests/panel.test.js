@@ -7,7 +7,10 @@ const path = require('node:path');
 const vm = require('node:vm');
 const zlib = require('node:zlib');
 
-const src = fs.readFileSync(path.join(__dirname, '..', 'content.js'), 'utf8');
+// 照 manifest 的順序與時機執行：document_start 的先跑，其他的等頁面載入完
+const scripts = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'manifest.json'), 'utf8')).content_scripts;
+const srcAt = (start) => scripts.filter((c) => (c.run_at === 'document_start') === start).flatMap((c) => c.js)
+  .map((f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8'));
 
 class El {
   constructor(tag) { this.tagName = tag; this.children = []; this.style = {}; this.value = ''; }
@@ -51,10 +54,12 @@ const makeRow = (data, inHiddenPage = false) => Object.assign(new El('ytd-playli
 const SORT_TITLES = ['手動', '新增日期（最新）', '新增日期（最舊）', '最熱門', '發布日期（最新）', '發布日期（最舊）'];
 // 同一個瀏覽器的分頁共用 localStorage 與 Web Locks；測多分頁時把同一個 browser 傳給兩次 boot
 const newBrowser = () => {
-  const store = new Map(), held = new Set();
+  const store = new Map(), held = new Set(), tabs = [];
+  // 改了 localStorage 會通知其他分頁（這裡連自己也通知，不影響結果）
+  const notify = () => setTimeout(() => tabs.forEach((fire) => fire('storage')), 0);
   return {
-    store,
-    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) },
+    store, tabs,
+    localStorage: { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => { store.set(k, String(v)); notify(); }, removeItem: (k) => { store.delete(k); notify(); } },
     locks: {
       // 分頁被關掉：瀏覽器放開它的鎖
       release: () => held.clear(),
@@ -67,7 +72,8 @@ const newBrowser = () => {
     },
   };
 };
-function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account = 'A||', age = 0, sentAt = 0 } = {}) {
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account = 'A||', age = 0, sentAt = 0, loading = false } = {}) {
+  // loading：頁面還在載入，只跑了 document_start 的腳本；之後呼叫 idle() 才跑其他的
   // age：腳本執行時這一頁已經開了多久（毫秒）；sentAt：開了多久之後才送出頁面請求（前面有轉址）
   // account：這個分頁載入時登入的帳號（ytcfg 的 DATASYNC_ID），之後可以改 page.account；null 是頁面沒有 ytcfg
   // onSort／onLoad：模擬 YouTube 換排序、載入下一頁時怎麼改 rows；noReply：第幾次 edit_playlist 沒有回應；headers：第幾次回應帶的標頭
@@ -93,7 +99,8 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     return new Response(JSON.stringify(body), { status, headers });
   };
   const sent = [];
-  const listeners = {};
+  const listeners = {}, observers = new Set();
+  const fire = (type) => (listeners[type] ?? []).slice().forEach((fn) => fn({}));
   const rows = Array.from({ length: n }, (_, i) => makeRow(video(i)));
   const body = new El('body');
   const chips = [chip].flat().filter(Boolean).map((t) => Object.assign(new El('chip-view-model'), { textContent: t }));
@@ -151,11 +158,19 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     // 長的等待縮短：edit 逾時 60 秒變 100 毫秒（回應都在這之前到才算準時），其他（載入逾時 30 秒等）變幾毫秒；退避 5 秒照真的等，才測得出停止有沒有立刻醒來；fast 連退避也縮短（隨機情境用）
     setTimeout: (fn, ms) => waits.push(ms) && setTimeout(fn, ms === 60000 ? 100 : ms >= 10000 || fast ? Math.min(ms, 5) : ms),
     clearTimeout,
-    MutationObserver: class { observe() {} disconnect() {} },
+    addEventListener(type, fn) { (listeners[type] ??= []).push(fn); },
+    removeEventListener(type, fn) { listeners[type] = (listeners[type] ?? []).filter((f) => f !== fn); },
+    MutationObserver: class { constructor(fn) { this.fn = fn; } observe() { observers.add(this.fn); } disconnect() { observers.delete(this.fn); } },
     fetch: server,
   });
   ctx.window = ctx;
-  vm.runInContext(src, ctx);
+  browser.tabs.push(fire);
+  srcAt(true).forEach((s) => vm.runInContext(s, ctx));
+  const idle = () => srcAt(false).forEach((s) => vm.runInContext(s, ctx));
+  // 頁面又解析出一段 HTML；只有測「還在載入」的頁面才用
+  const mutate = () => [...observers].forEach((fn) => fn());
+  if (loading) return { idle, mutate, page };
+  idle();
   const root = body.children[0].shadowRoot;
   const $ = (id) => root.getElementById(id);
   const set = (o) => {
@@ -1803,4 +1818,62 @@ test('載入途中換了帳號：刪除不跳確認框就停下', async () => {
   assert.equal(asked, 0);
   assert.equal(p.sent.length, 0);
   assert.match(p.status(), /^錯誤：.*換過帳號或頻道/);
+});
+
+// 新頁要等 document_idle 才跑主程式，常要好幾秒；這段時間舊分頁也要知道有新頁、帳號還不確定
+test('換了帳號的新頁還在載入：舊分頁的下一批不送，等新頁讀得到帳號就停下並說明', async () => {
+  for (const how of ['讀到新帳號', '一直沒載入完']) {
+    const browser = newBrowser();
+    let tab;
+    const p = boot({ browser, onEdit: (ep, page, k) => { if (k === 1) tab = boot({ browser, account: null, loading: true }); } });
+    p.set({ oldest: '4', size: '2', gap: '0', dry: false, ask: false });
+    const pr = p.$('del').onclick();
+    if (how === '讀到新帳號') setTimeout(() => { tab.page.account = 'B||'; tab.mutate(); }, 2);
+    await pr;
+    assert.equal(p.sent.length, 1, how);
+    assert.match(p.status(), how === '讀到新帳號' ? /^錯誤：.*換過帳號或頻道.*已移除 2 部/ : /^錯誤：.*還沒載入完.*已移除 2 部/);
+  }
+});
+
+test('確認框開著時換了帳號、新頁還在載入：一批都不送', async () => {
+  const browser = newBrowser();
+  const p = boot({ browser });
+  p.ctx.confirm = () => { boot({ browser, account: null, loading: true }); return true; };
+  p.set({ oldest: '4', gap: '0', dry: false });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 0);
+});
+
+test('刪除途中開了同一個帳號的新頁：等它讀得到帳號就接著刪完，不必重新整理', async () => {
+  for (const by of ['mutate', 'idle']) {
+    const browser = newBrowser();
+    let tab;
+    const p = boot({ browser, onEdit: (ep, page, k) => { if (k === 1) { tab = boot({ browser, account: null, loading: true }); setTimeout(() => { tab.page.account = 'A||'; tab[by](); }, 2); } } });
+    p.set({ oldest: '4', size: '2', gap: '0', dry: false, ask: false });
+    await p.$('del').onclick();
+    assert.equal(p.sent.length, 2, by);
+    assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 4 部。');
+  }
+});
+
+test('等新頁確認帳號時按停止：立刻停下，不送下一批', async () => {
+  const browser = newBrowser();
+  const p = boot({ browser, onEdit: (ep, page, k) => { if (k === 1) boot({ browser, account: null, loading: true }); } });
+  // 等待上限不要縮短，才測得出是停止叫醒的
+  p.ctx.setTimeout = (fn, ms) => { if (ms === 30000) { setImmediate(() => p.$('stop').onclick()); return setTimeout(() => {}, 0); } return setTimeout(fn, Math.min(ms, 100)); };
+  p.set({ oldest: '4', size: '2', gap: '0', dry: false, ask: false });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 1);
+  assert.match(p.ctx.sessionStorage.wlCleanerMsg ?? p.status(), /^已停止，移除 2 部/);
+});
+
+test('換帳號前就要的舊頁還在載入：不能蓋掉新帳號的記號，新頁照常能刪', async () => {
+  const browser = newBrowser();
+  const now = boot({ browser, account: 'B||' });
+  const old = boot({ browser, account: null, age: 5000, loading: true });
+  old.page.account = 'A||';
+  old.mutate();
+  now.set({ oldest: '1', gap: '0', dry: false, ask: false });
+  await now.$('del').onclick();
+  assert.equal(now.sent.length, 1);
 });
