@@ -639,9 +639,12 @@
     const { size, gapMs } = runSettings({ size: val('size'), gap: val('gap') });
     // 載入途中改了「模擬」或「確認」：以比較安全的那個為準，按下時是模擬就不會變成真的刪
     const dry0 = $('dry').checked, ask0 = $('ask').checked;
-    const picked = await select(filters(), !dry0);
+    const wanted = filters();
+    const picked = await select(wanted, !dry0);
     const { hit } = picked;
     if (stop) return say('已停止，沒有刪除任何影片。');
+    // 載入要好幾分鐘，途中改了條件（例如補上「排除」）的話，照舊條件刪會刪到想留的
+    if (JSON.stringify(filters()) !== JSON.stringify(wanted)) throw new Error('篩選條件在載入途中改過，沒有刪除任何影片。請再按一次');
     if (!hit.length) return;
     // 現在就記下 ID：YouTube 會重用清單元件，刪除途中換排序的話，同一個元件的 data 會變成別部影片
     const ids = hit.map((e) => e.data.setVideoId);

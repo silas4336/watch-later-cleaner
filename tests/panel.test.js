@@ -1907,3 +1907,18 @@ test('確認框開著時別的分頁改了這份清單：框裡列的已經不�
   assert.deepEqual(ids(p), []);
   assert.match(p.status(), /^錯誤：確認框開著時清單被修改過，沒有刪除任何影片/);
 });
+
+test('載入途中改了篩選條件：不照舊條件刪，再按一次照新的條件', async () => {
+  let pages = 1;
+  const p = boot({ continuation: () => pages > 0, onLoad: (rows) => {
+    pages--;
+    p.set({ nokw: 'title 0' });
+    rows.push(makeRow(video(5)));
+  } });
+  p.set({ ...REAL, watch: 'unseen' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：篩選條件在載入途中改過，沒有刪除任何影片/);
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s1', 's2', 's3', 's4', 's5']);
+});
