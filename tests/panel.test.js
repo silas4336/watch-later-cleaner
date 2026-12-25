@@ -1877,3 +1877,20 @@ test('換帳號前就要的舊頁還在載入：不能蓋掉新帳號的記號�
   await now.$('del').onclick();
   assert.equal(now.sent.length, 1);
 });
+
+// 真的 Chrome：確認框開著時這個分頁整個停住，別的分頁改的 localStorage 要等關掉之後、再處理到通知才讀得到
+test('確認框開著時別的分頁換了帳號：剛關掉時讀到的還是舊記號，也不能送出', async () => {
+  const browser = newBrowser();
+  const p = boot({ browser });
+  p.ctx.confirm = () => {
+    const stale = new Map(browser.store);
+    p.ctx.localStorage = { ...browser.localStorage, getItem: (k) => stale.get(k) ?? null };
+    setTimeout(() => { p.ctx.localStorage = browser.localStorage; }, 20);
+    boot({ browser, account: 'B||' });
+    return true;
+  };
+  p.set({ oldest: '4', gap: '0', dry: false });
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 0);
+  assert.match(p.status(), /^錯誤：.*換過帳號或頻道.*已移除 0 部/);
+});

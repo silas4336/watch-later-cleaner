@@ -646,7 +646,12 @@
     // 現在就記下 ID：YouTube 會重用清單元件，刪除途中換排序的話，同一個元件的 data 會變成別部影片
     const ids = hit.map((e) => e.data.setVideoId);
     const dry = dry0 || $('dry').checked;
-    if (!dry && (ask0 || $('ask').checked) && !confirm(confirmText(picked))) return say('已取消，沒有刪除任何影片。');
+    if (!dry && (ask0 || $('ask').checked)) {
+      if (!confirm(confirmText(picked))) return say('已取消，沒有刪除任何影片。');
+      // 確認框開著時這個分頁整個停住，別的分頁改的 localStorage 還沒傳過來，馬上讀會是舊的帳號記號
+      //（真的 Chrome 實測，換了帳號仍會送出一批）。讓瀏覽器先處理完積著的通知再往下
+      await pause(200);
+    }
     // 清單 ID 在開始時固定：中途換到別的清單（YouTube 是 SPA）時，不能拿新網址的 ID 送出這份清單的 setVideoId
     const pid = runList;
     // pace：目前的每批間隔，被限速（429）之後拉長，這次執行都不再縮回去
