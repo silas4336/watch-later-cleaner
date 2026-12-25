@@ -1894,3 +1894,16 @@ test('確認框開著時別的分頁換了帳號：剛關掉時讀到的還是�
   assert.equal(p.sent.length, 0);
   assert.match(p.status(), /^錯誤：.*換過帳號或頻道.*已移除 0 部/);
 });
+
+test('確認框開著時別的分頁改了這份清單：框裡列的已經不準，不刪', async () => {
+  const browser = newBrowser();
+  const other = boot({ browser }), p = boot({ browser });
+  p.ctx.confirm = () => {
+    other.userEdit({ playlistId: 'WL', actions: [{ action: 'ACTION_REMOVE_VIDEO', setVideoId: 's4' }] }, succeeded);
+    return true;
+  };
+  p.set({ ...REAL, keep: '2', ask: true });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), []);
+  assert.match(p.status(), /^錯誤：確認框開著時清單被修改過，沒有刪除任何影片/);
+});
