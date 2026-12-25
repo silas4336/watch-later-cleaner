@@ -72,10 +72,11 @@ const newBrowser = () => {
     },
   };
 };
-function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account = 'A||', age = 0, sentAt = 0, loading = false } = {}) {
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account = 'A||', age = 0, sentAt = 0, loading = false, browse } = {}) {
   // loading：頁面還在載入，只跑了 document_start 的腳本；之後呼叫 idle() 才跑其他的
   // age：腳本執行時這一頁已經開了多久（毫秒）；sentAt：開了多久之後才送出頁面請求（前面有轉址）
   // account：這個分頁載入時登入的帳號（ytcfg 的 DATASYNC_ID），之後可以改 page.account；null 是頁面沒有 ytcfg
+  // browse()：載入清單（不是修改）的請求的回應內容
   // onSort／onLoad：模擬 YouTube 換排序、載入下一頁時怎麼改 rows；noReply：第幾次 edit_playlist 沒有回應；headers：第幾次回應帶的標頭
   // reply(ep, k)：第 k 次 edit_playlist 的回應內容（可以是 Promise）；how：頁面用哪種寫法呼叫 fetch
   // 真的分頁不會在同一毫秒內接連開好；載入時間只準到 1 毫秒左右，隔開才分得出先後
@@ -93,6 +94,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   // 假的 YouTube 伺服器
   const server = async (input, init) => {
     const req = new Request(input, init);
+    if (new URL(req.url).pathname === '/youtubei/v1/browse') return new Response(JSON.stringify(browse()));
     const raw = Buffer.from(await req.arrayBuffer());
     if (how !== 'garbage') seenByServer.push(JSON.parse(how === 'gzip' ? zlib.gunzipSync(raw) : raw));
     const { body, status = 200, headers } = await replies[new URL(req.url).searchParams.get('reply')]();
@@ -1921,4 +1923,41 @@ test('載入途中改了篩選條件：不照舊條件刪，再按一次照新�
   assert.match(p.status(), /^錯誤：篩選條件在載入途中改過，沒有刪除任何影片/);
   await p.$('del').onclick();
   assert.deepEqual(ids(p), ['s1', 's2', 's3', 's4', 's5']);
+});
+
+// 在 YouTube Music 或 Google 帳號頁換帳號時沒有新的 www.youtube.com 分頁，看不到記號，只有回應裡的帳號看得出來
+const servedBy = (datasyncId, status = 'STATUS_SUCCEEDED') => ({ status, responseContext: { mainAppWebResponseContext: { datasyncId } } });
+test('沒有別的分頁留下記號、但回應說是另一個帳號處理的：這一批之後不再送，也不重試', async () => {
+  for (const status of ['STATUS_SUCCEEDED', 'STATUS_FAILED']) {
+    const p = boot({ reply: () => servedBy('B||', status) });
+    p.set({ ...REAL, oldest: '4', size: '2' });
+    await p.$('del').onclick();
+    assert.equal(p.sent.length, 1, status);
+    assert.match(p.status(), /^錯誤：.*換過帳號或頻道.*已停止.*之前已移除 0 部/);
+    assert.match(p.status(), status === 'STATUS_FAILED' ? /這一批沒有移除/ : /可能移除了那個帳號清單裡的影片/);
+  }
+  // 只有一批時也不能報成「完成」
+  const once = boot({ reply: () => servedBy('B||') });
+  once.set({ ...REAL, oldest: '2' });
+  await once.$('del').onclick();
+  assert.match(once.status(), /^錯誤：.*換過帳號或頻道/);
+  const same = boot({ reply: () => servedBy('A||') });
+  same.set({ ...REAL, oldest: '4', size: '2' });
+  await same.$('del').onclick();
+  assert.equal(same.sent.length, 2, same.status());
+});
+
+test('載入下一頁的回應說是另一個帳號：一批都不送，頁面照樣拿得到回應', async () => {
+  for (const [served, count] of [['B||', 0], ['A||', 1]]) {
+    let pages = 1, got;
+    const p = boot({ continuation: () => pages > 0, onLoad: async (rows) => {
+      pages--;
+      got = await (await p.ctx.fetch('https://www.youtube.com/youtubei/v1/browse?prettyPrint=false')).json();
+      setTimeout(() => rows.push(makeRow(video(5))), 1);
+    }, browse: () => servedBy(served) });
+    p.set({ ...REAL, oldest: '6' });
+    await p.$('del').onclick();
+    assert.equal(p.sent.length, count, p.status());
+    assert.equal(got.responseContext.mainAppWebResponseContext.datasyncId, served);
+  }
 });

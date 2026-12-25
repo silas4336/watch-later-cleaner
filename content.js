@@ -63,12 +63,19 @@
     if (bornAccount) claim(bornAccount);
   };
   const ACCOUNT_MSG = '這個分頁打開之後，瀏覽器的 YouTube 換過帳號或頻道，畫面上可能是另一個帳號的清單。請重新整理頁面再操作';
+  // 換帳號不一定會打開 www.youtube.com 的分頁（例如在 YouTube Music 或 Google 帳號頁換），那時沒有記號可看。
+  // YouTube 的回應會附上實際處理的帳號，和這一頁不同就是換過了；沒有附的不能證明什麼，照記號判斷
+  let servedOther = false;
+  const noteServed = (j) => {
+    const id = j?.responseContext?.mainAppWebResponseContext?.datasyncId;
+    if (bornAccount && typeof id === 'string' && /[^|\s]/.test(id) && id !== bornAccount) servedOther = true;
+  };
   // 可以確定沒換過帳號時是 null；changed 是確定換過，否則是確認不了
   const accountProblem = () => {
     bindAccount();
     const now = account();
     if (!now) return { why: '讀不到這個分頁登入的 YouTube 帳號，無法確認會刪到誰的清單，所以不送出刪除。請確認已登入並重新整理頁面；如果還是這樣，可能是 YouTube 改版，要等擴充功能更新' };
-    if (now !== bornAccount) return { changed: true, why: ACCOUNT_MSG };
+    if (now !== bornAccount || servedOther) return { changed: true, why: ACCOUNT_MSG };
     let mark;
     try { mark = readMark(); } catch (e) { console.warn('[WL cleaner] 讀不到其他分頁的帳號', e); }
     if (!mark) return { why: '瀏覽器沒有存下帳號記號（youtube.com 的網站資料被封鎖、清除或空間滿了），無法確認別的分頁有沒有換過帳號，所以不送出刪除。請重新整理頁面；如果還是這樣，請到瀏覽器設定允許或清除 youtube.com 的網站資料' };
@@ -146,7 +153,7 @@
     const replied = sending.then(
       (r) => {
         const res = { http: r.status, retryAfterMs: retryAfterMs(r.headers.get('retry-after')) };
-        return r.clone().json().then((j) => ({ ...res, status: j?.status }), () => res);
+        return r.clone().json().then((j) => { noteServed(j); return { ...res, status: j?.status }; }, () => res);
       },
       (e) => ({ network: String(e?.message ?? e) }),
     );
@@ -177,7 +184,15 @@
   }
   const origFetch = window.fetch;
   window.fetch = async function (...a) {
-    if (!String(a[0]?.url ?? a[0]).includes(EDIT_API)) return origFetch.apply(this, a);
+    const url = String(a[0]?.url ?? a[0]);
+    if (!url.includes(EDIT_API)) {
+      const got = origFetch.apply(this, a);
+      // 換排序、載入下一頁的回應也看得出帳號，不必等到送出第一批才知道。只在執行中看，平常不多讀
+      if (busy && url.includes('/youtubei/v1/browse')) {
+        got.then((r) => r.clone().json()).then(noteServed).catch((e) => console.warn('[WL cleaner] 讀不到這個回應的帳號', e));
+      }
+      return got;
+    }
     const w = waiter, reading = readEdit(a);
     const sending = origFetch.apply(this, a);
     track(w, reading, sending).catch((e) => console.error('[WL cleaner]', e));
@@ -696,6 +711,11 @@
       else if (res.status === 'STATUS_SUCCEEDED') unknown = [];
       if (res.unsure) {
         throw new Error(`無法確認這一批 ${left.length} 部的結果（可能已經移除），已停止。之前已移除 ${done} 部。請重新整理頁面，用上方總數核對`);
+      }
+      // 最後一批（多半只有一批）之後不會再檢查帳號，這裡就要說，不能報成「完成」
+      if (servedOther) {
+        const hurt = res.status === 'STATUS_FAILED' ? '這一批沒有移除' : '這一批可能移除了那個帳號清單裡的影片，請換到那個帳號檢查';
+        throw new Error(`YouTube 的回應顯示瀏覽器已經換過帳號或頻道，${left.length} 部是用另一個帳號送出的，已停止。${hurt}。之前已移除 ${done} 部。${lostNote()}請重新整理頁面再操作`);
       }
       if (res.status === 'STATUS_SUCCEEDED') {
         markDirty(pid);
