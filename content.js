@@ -410,17 +410,23 @@
     }
     return n;
   };
+  // 「刪除最舊 0 部」「長度小於 0 分鐘」照字面是一部都不選。當成不限的話，搭配其他條件時反而會選到更多，所以要求留白
+  const limit = (raw, label, integer) => {
+    const n = number(raw, label, integer);
+    if (n === 0 && String(raw ?? '').trim() !== '') throw new Error(`「${label}」填 0 不會選到任何影片；不限制的話請留白`);
+    return n;
+  };
   // 先 NFKC 再切：全形逗號「，」與頓號「、」也當分隔
   const keywords = (raw) => fold(raw).split(/[,、]/).map((s) => s.trim()).filter(Boolean);
   const parseFilters = (v) => {
     const watch = String(v.watch ?? 'any');
     if (!Object.hasOwn(WATCH, watch)) throw new Error('「觀看狀態」的選項不正確');
     return {
-      oldest: number(v.oldest, '刪除最舊 N 部', true),
+      oldest: limit(v.oldest, '刪除最舊 N 部', true),
       keep: number(v.keep, '保留最新 N 部', true),
       watch,
       age: number(v.age, '發布超過 N 天'),
-      shorter: number(v.shorter, '長度小於 N 分鐘'),
+      shorter: limit(v.shorter, '長度小於 N 分鐘'),
       longer: number(v.longer, '長度大於 N 分鐘'),
       kw: keywords(v.kw),
       nokw: keywords(v.nokw),

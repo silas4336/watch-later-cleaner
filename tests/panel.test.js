@@ -1961,3 +1961,23 @@ test('載入下一頁的回應說是另一個帳號：一批都不送，頁面�
     assert.equal(got.responseContext.mainAppWebResponseContext.datasyncId, served);
   }
 });
+
+test('「刪除最舊 0 部」「長度小於 0 分鐘」：照字面一部都不選，不能當成不限而選到更多', async () => {
+  const cases = [
+    [{ oldest: '0' }, /「刪除最舊 N 部」填 0 不會選到任何影片/],
+    [{ shorter: '0' }, /「長度小於 N 分鐘」填 0 不會選到任何影片/],
+  ];
+  for (const [input, msg] of cases) {
+    const p = boot();
+    // 另外有一個全部都符合的條件
+    p.set({ ...REAL, watch: 'unseen', ...input });
+    await p.$('del').onclick();
+    assert.deepEqual(ids(p), [], JSON.stringify(input));
+    assert.match(p.status(), msg);
+  }
+  // 留白（包括只有空白）照常是不限；「保留最新 0 部」「長度大於 0 分鐘」本來就等於不限
+  const p = boot();
+  p.set({ ...REAL, watch: 'unseen', oldest: ' ', shorter: '', keep: '0', longer: '0' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s0', 's1', 's2', 's3', 's4']);
+});
