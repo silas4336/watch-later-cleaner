@@ -263,3 +263,23 @@ test('還沒開始的首播、直播：不算「無法播放的影片」；私�
     assert.equal(matches(hidden, 0, 1, F(f)), false, JSON.stringify(f));
   }
 });
+
+test('排除關鍵字：標題用彎引號、別種橫線、波浪號或間隔號時仍要保護到', () => {
+  const picked = (f, title) => matches(info(video({ title })), 0, 1, parseFilters({ oldest: '1', ...f }));
+  for (const [kw, title] of [
+    ["don't", 'Don\u2019t Stop Me Now'],
+    ["let\u2019s play", "Let's Play EP1"],
+    ['"live"', '\u201cLive\u201d at Tokyo'],
+    ['lo-fi', 'Lo\u2013fi beats'],
+    ['lo-fi', 'Lo\u2011fi beats'],
+    ['第1話～第3話', '第1話\u301c第3話'],
+    ['哈利\u2027波特', '哈利\u30fb波特'],
+    ['哈利\u00b7波特', '哈利\uff65波特'],
+  ]) {
+    assert.equal(picked({ nokw: kw }, title), false, `排除 ${kw}：${title}`);
+    assert.equal(picked({ kw }, title), true, `含 ${kw}：${title}`);
+  }
+  // 沒有標點的寫法是不同的字，不混在一起；日文長音不是橫線
+  assert.equal(picked({ kw: 'dont' }, 'Don\u2019t'), false);
+  assert.equal(picked({ kw: 'ス-パ-' }, 'スーパー'), false);
+});

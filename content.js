@@ -382,7 +382,10 @@
 
   // 關鍵字比對前統一成 NFKC＋小寫：全形英數「ＡＢＣ」、全形空白、半形片假名都能對到一般寫法
   // 標題裡看不見的字元（零寬空白、軟連字號等）去掉、連續空白併成一個，否則「排除（保留）含」會漏掉該保留的影片
-  const fold = (s) => String(s ?? '').normalize('NFKC').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/g, ' ').toLowerCase();
+  // 長得一樣、輸入法打不出來的標點也統一：彎引號與直引號（Don’t／Don't）、各種橫線、波浪號（〜／～）、人名間隔號（‧／・／·）
+  const SAME = [[/[‘’‛′ʼ]/g, "'"], [/[“”‟″]/g, '"'], [/[‐‑‒–—―−]/g, '-'], [/[〜∼]/g, '~'], [/[‧・•∙⋅]/g, '·']];
+  const fold = (s) => SAME.reduce((t, [re, to]) => t.replace(re, to), String(s ?? '')).normalize('NFKC')
+    .replace(/･|・/g, '·').replace(/\p{Default_Ignorable_Code_Point}/gu, '').replace(/\s+/g, ' ').toLowerCase();
   const WATCH = { any: (w) => true, seen: (w) => w > 0, done: (w) => w >= 90, unseen: (w) => w === 0 };
   // i 是在「最舊在前」排序下的位置，n 是總數；全部條件 AND
   const matches = (v, i, n, f) => {
