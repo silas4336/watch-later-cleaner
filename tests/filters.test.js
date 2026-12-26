@@ -252,3 +252,14 @@ test('觀看進度的邊界：有觀看標記但進度是 0%、或只有「已�
     assert.deepEqual(got, want, JSON.stringify(thumbnailOverlays));
   }
 });
+
+test('還沒開始的首播、直播：不算「無法播放的影片」；私人影片照常選中', () => {
+  const upcoming = info({ ...video({ isPlayable: false }), upcomingEventData: { startTime: '1798000000' } });
+  assert.equal(matches(upcoming, 0, 1, F({ unplayable: true })), false);
+  // 私人影片：沒有頻道、長度、觀看標記
+  const hidden = info({ title: { simpleText: '[私人影片]' }, isPlayable: false });
+  assert.equal(matches(hidden, 0, 1, F({ unplayable: true })), true);
+  for (const f of [{ watch: 'seen' }, { watch: 'done' }, { watch: 'unseen' }, { age: 1 }, { shorter: 5 }, { longer: 5 }]) {
+    assert.equal(matches(hidden, 0, 1, F(f)), false, JSON.stringify(f));
+  }
+});

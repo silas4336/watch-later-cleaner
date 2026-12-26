@@ -373,7 +373,8 @@
       const m = runs(d.videoInfo).match(AGE_RE);
       return m ? m[1] * UNIT[m[2].toLowerCase()] : null;
     })(),
-    playable: d.isPlayable !== false,
+    // 還沒開始的首播、直播現在不能播，但之後會能播，不算「無法播放的影片」（清單裡的實際資料沒有驗證過，寧可少選）
+    playable: d.isPlayable !== false || Boolean(d.upcomingEventData),
   });
 
   // 關鍵字比對前統一成 NFKC＋小寫：全形英數「ＡＢＣ」、全形空白、半形片假名都能對到一般寫法
