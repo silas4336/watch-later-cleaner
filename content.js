@@ -193,6 +193,14 @@
     if (moved && (res.status === 'STATUS_SUCCEEDED' || !res.status)) markDirty(pid);
     if (ours) w.settle(res);
   }
+  // 還沒回來的「載入清單」請求（換排序、下一頁）。換排序前要等它們回來，見 applySort
+  const loadingLists = new Set();
+  const listsSettled = () => new Promise((resolve) => {
+    const finish = () => { clearTimeout(t); wakers.delete(finish); resolve(); };
+    const t = setTimeout(finish, 60000);
+    wakers.add(finish);
+    Promise.all(loadingLists).then(finish);
+  });
   const origFetch = window.fetch;
   window.fetch = async function (...a) {
     const url = String(a[0]?.url ?? a[0]);
@@ -201,7 +209,9 @@
       // 換排序、載入下一頁的回應也看得出帳號，不必等到送出第一批才知道。
       // 還沒按按鈕時也要看：使用者自己捲動載入的可能已經是另一個帳號的影片。別的頁面（首頁等）不多讀
       if (url.includes('/youtubei/v1/browse')) {
-        got.then((r) => (busy || location.pathname === '/playlist' ? r.clone().json() : null)).then(noteServed).catch((e) => console.warn('[WL cleaner] 讀不到這個回應的帳號', e));
+        const reading = got.then((r) => (busy || location.pathname === '/playlist' ? r.clone().json() : null)).then(noteServed).catch((e) => console.warn('[WL cleaner] 讀不到這個回應的帳號', e))
+          .then(() => loadingLists.delete(reading));
+        loadingLists.add(reading);
       }
       return got;
     }
@@ -291,6 +301,12 @@
     if (!ep) {
       throw new Error(`找不到「新增日期（${which === OLDEST ? '最舊' : '最新'}）」這個排序選項，沒有刪除任何影片。`
         + '「刪除最舊」「保留最新」只支援中文、英文、日文介面，請先把 YouTube 的語言改成其中一種再試；其他條件不受影響');
+    }
+    // 使用者捲到底時 YouTube 會自己載入舊排序的下一頁；比換排序晚回來的話會接在新清單後面，「最舊 N 部」就選到最新的影片
+    if (loadingLists.size) {
+      await listsSettled();
+      if (stop) throw new Error('已停止，沒有刪除任何影片');
+      if (loadingLists.size) throw new Error('YouTube 還在載入清單，現在換排序可能會混到舊的影片，沒有刪除任何影片。請等載入完或重新整理後再試');
     }
     sortedHead = null;
     if (which === NEWEST) chipStale = true;

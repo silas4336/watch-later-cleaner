@@ -94,7 +94,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   // 假的 YouTube 伺服器
   const server = async (input, init) => {
     const req = new Request(input, init);
-    if (new URL(req.url).pathname === '/youtubei/v1/browse') return new Response(JSON.stringify(browse()));
+    if (new URL(req.url).pathname === '/youtubei/v1/browse') return new Response(JSON.stringify(await browse()));
     const raw = Buffer.from(await req.arrayBuffer());
     if (how !== 'garbage') seenByServer.push(JSON.parse(how === 'gzip' ? zlib.gunzipSync(raw) : raw));
     const { body, status = 200, headers } = await replies[new URL(req.url).searchParams.get('reply')]();
@@ -2089,4 +2089,41 @@ test('別的分頁有一批回報失敗、其實移除了一部分：先前就�
   fresh.set({ ...REAL, oldest: '6' });
   await fresh.$('del').onclick();
   assert.deepEqual(ids(fresh), ['s2', 's4', 's5', 's6', 's7', 's8']);
+});
+
+test('按下時 YouTube 自己正在載入舊排序的下一頁、比換排序晚回來：不能把它接在「最舊在前」後面當成最舊的刪掉', async () => {
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  for (const cut of [false, true]) {
+    let release;
+    const old = new Promise((r) => { release = r; });
+    const p = boot({ sortIdx: 1, onSort: (rows) => refill(rows, OLDEST), continuation: () => p.rows.length < 6,
+      browse: async () => { await old; if (cut) throw new Error('斷線'); return {}; },
+      // 舊的那一頁最晚在換好排序、接著載入時才回來
+      onLoad: (rows) => { release(); setTimeout(() => rows.length < 6 && rows.push(...[5, 6, 7, 8, 9].map((i) => makeRow(video(i)))), 2); } });
+    refill(p.rows, [19, 18, 17, 16, 15]);
+    // 使用者捲到底，YouTube 送出下一頁的請求，回來後接在畫面上的清單後面
+    p.ctx.fetch('https://www.youtube.com/youtubei/v1/browse?prettyPrint=false', { method: 'POST', body: '{}' })
+      .then(() => p.rows.push(...[14, 13, 12, 11, 10].map((i) => makeRow(video(i)))), () => {});
+    p.set({ ...REAL, oldest: '8' });
+    const going = p.$('del').onclick();
+    await wait(20);
+    release();
+    await going;
+    assert.deepEqual(ids(p), [0, 1, 2, 3, 4, 5, 6, 7].map((i) => `s${i}`), `${cut}：${p.status()}`);
+  }
+  // 一直沒有回來：不換排序也不刪，說明原因
+  const log = [];
+  const q = boot({ sortIdx: 1, onSort: sorter(log), browse: () => new Promise(() => {}) });
+  refill(q.rows, NEWEST);
+  q.ctx.fetch('https://www.youtube.com/youtubei/v1/browse', { method: 'POST', body: '{}' });
+  q.set({ ...REAL, oldest: '2' });
+  await q.$('del').onclick();
+  assert.deepEqual([ids(q), log], [[], []]);
+  assert.match(q.status(), /^錯誤：YouTube 還在載入清單/);
+  // 等的時候按停止：立刻停下
+  const going = q.$('del').onclick();
+  q.$('stop').onclick();
+  await going;
+  assert.deepEqual([ids(q), log], [[], []]);
+  assert.match(q.status(), /已停止，沒有刪除任何影片/);
 });
