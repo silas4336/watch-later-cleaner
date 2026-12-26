@@ -228,3 +228,27 @@ test('每批間隔上限 3600 秒，避免 setTimeout 溢位成 0 秒連發', ()
   assert.deepEqual(plain(runSettings({ size: '', gap: '3600' })), { size: 100, gapMs: 3600000 });
   for (const gap of ['3600.5', '2147484', '1e9']) assert.throws(() => runSettings({ size: '', gap }), /「每批間隔（秒）」最多 3600 秒/, gap);
 });
+
+test('觀看進度的邊界：有觀看標記但進度是 0%、或只有「已觀看」字樣，不能當成沒看過', () => {
+  const resume = (percentDurationWatched) => ({ thumbnailOverlayResumePlaybackRenderer: { percentDurationWatched } });
+  const label = { thumbnailOverlayPlaybackStatusRenderer: { texts: [{ simpleText: '已觀看' }] } };
+  const time = { thumbnailOverlayTimeStatusRenderer: { style: 'LIVE' } };
+  // [標記, 有看過, 看完, 沒看過]
+  const cases = [
+    [[], false, false, true],
+    [[time], false, false, true],
+    [[time, resume(0)], false, false, false],
+    [[time, label], false, false, false],
+    [[resume(undefined)], false, false, false],
+    [[resume(1)], true, false, false],
+    [[resume(89)], true, false, false],
+    [[resume(90)], true, true, false],
+    [[label, resume(100)], true, true, false],
+    [undefined, false, false, false],
+  ];
+  for (const [thumbnailOverlays, ...want] of cases) {
+    const v = info({ ...video(), thumbnailOverlays });
+    const got = ['seen', 'done', 'unseen'].map((watch) => matches(v, 0, 1, F({ watch })));
+    assert.deepEqual(got, want, JSON.stringify(thumbnailOverlays));
+  }
+});

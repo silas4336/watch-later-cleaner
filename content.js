@@ -360,12 +360,14 @@
     title: runs(d.title),
     channel: runs(d.shortBylineText),
     seconds: +d.lengthSeconds || null,
-    // 「已觀看」標記一定附帶百分比，所以只看百分比。有標記卻沒有百分比、或整個標記欄位都沒有時是 null（看不出來），
-    // 不能當成 0：YouTube 改格式時，「沒看過」會選中看過的影片
+    // 只有看得出確切進度（大於 0%）才算有看過，完全沒有觀看標記才算沒看過。有標記卻是 0%、沒有百分比、只有「已觀看」字樣，
+    // 或整個標記欄位都沒有時是 null（看不出來，三種觀看狀態都不選），不能當成 0：「沒看過」會選中點開過的影片
     watched: (() => {
       if (!Array.isArray(d.thumbnailOverlays)) return null;
-      const o = d.thumbnailOverlays.find((x) => x?.thumbnailOverlayResumePlaybackRenderer);
-      return o ? o.thumbnailOverlayResumePlaybackRenderer.percentDurationWatched ?? null : 0;
+      const marks = d.thumbnailOverlays.filter((x) => x?.thumbnailOverlayResumePlaybackRenderer || x?.thumbnailOverlayPlaybackStatusRenderer);
+      if (!marks.length) return 0;
+      const percent = Number(marks.find((x) => x.thumbnailOverlayResumePlaybackRenderer)?.thumbnailOverlayResumePlaybackRenderer.percentDurationWatched);
+      return percent > 0 ? percent : null;
     })(),
     ageDays: (() => {
       const m = runs(d.videoInfo).match(AGE_RE);
