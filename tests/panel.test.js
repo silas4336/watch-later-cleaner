@@ -2153,3 +2153,24 @@ test('回報失敗的那一批其實移除了一部分，離開清單再回來�
   await p.$('del').onclick();
   assert.deepEqual(ids(p).slice(10), ['s3']);
 });
+
+test('使用者自己換成最舊在前、標籤和影片都換好了，但舊排序的下一頁還沒回來：不能把它當成最舊的刪掉', async () => {
+  let release;
+  const old = new Promise((r) => { release = r; }), log = [];
+  const p = boot({ sortIdx: 1, onSort: sorter(log), continuation: () => p.rows.length < 6,
+    browse: async () => { await old; return {}; },
+    onLoad: (rows) => { release(); setTimeout(() => rows.length < 6 && rows.push(...[5, 6, 7, 8, 9].map((i) => makeRow(video(i)))), 2); } });
+  refill(p.rows, [19, 18, 17, 16, 15]);
+  p.ctx.fetch('https://www.youtube.com/youtubei/v1/browse', { method: 'POST', body: '{}' })
+    .then(() => p.rows.push(...[14, 13, 12, 11, 10].map((i) => makeRow(video(i)))));
+  p.pageClick();
+  p.next.data = { continuationEndpoint: { loadMore: true } };
+  p.chips[0].textContent = '新增日期（最舊）';
+  refill(p.rows, OLDEST);
+  p.set({ ...REAL, oldest: '8' });
+  const going = p.$('del').onclick();
+  await new Promise((r) => setTimeout(r, 20));
+  release();
+  await going;
+  assert.deepEqual(ids(p), [0, 1, 2, 3, 4, 5, 6, 7].map((i) => `s${i}`), p.status());
+});

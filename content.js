@@ -331,7 +331,8 @@
   };
   // 回傳確認過是「最舊在前」的順序；空清單或影片還沒顯示時是空陣列（沒有東西可以確認）
   async function sortOldestFirst(say) {
-    if (knownOldest()) return order();
+    // 有清單還在載入時分不出是哪個排序的（使用者可能剛換過）：不信現在的畫面，等它回來後重新切一次
+    if (!loadingLists.size && knownOldest()) return order();
     const before = snap();
     if (!before.ids.length) return [];
     // 畫面還是上一份清單時，接著換成這份清單的影片會被誤認成「排序換好了」，
