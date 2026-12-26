@@ -187,9 +187,10 @@
     const url = String(a[0]?.url ?? a[0]);
     if (!url.includes(EDIT_API)) {
       const got = origFetch.apply(this, a);
-      // 換排序、載入下一頁的回應也看得出帳號，不必等到送出第一批才知道。只在執行中看，平常不多讀
-      if (busy && url.includes('/youtubei/v1/browse')) {
-        got.then((r) => r.clone().json()).then(noteServed).catch((e) => console.warn('[WL cleaner] 讀不到這個回應的帳號', e));
+      // 換排序、載入下一頁的回應也看得出帳號，不必等到送出第一批才知道。
+      // 還沒按按鈕時也要看：使用者自己捲動載入的可能已經是另一個帳號的影片。別的頁面（首頁等）不多讀
+      if (url.includes('/youtubei/v1/browse')) {
+        got.then((r) => (busy || location.pathname === '/playlist' ? r.clone().json() : null)).then(noteServed).catch((e) => console.warn('[WL cleaner] 讀不到這個回應的帳號', e));
       }
       return got;
     }

@@ -1981,3 +1981,18 @@ test('「刪除最舊 0 部」「長度小於 0 分鐘」：照字面一部都�
   await p.$('del').onclick();
   assert.deepEqual(ids(p), ['s0', 's1', 's2', 's3', 's4']);
 });
+
+test('按刪除之前自己捲動載入的回應就說是另一個帳號：一批都不送；同一個帳號照常', async () => {
+  for (const [served, want] of [['B||', []], ['A||', ['s0', 's1', 's2', 's3', 's4', 's5']]]) {
+    const p = boot({ browse: () => servedBy(served) });
+    // 使用者捲到底，YouTube 自己載入下一頁
+    const got = await (await p.ctx.fetch('https://www.youtube.com/youtubei/v1/browse?prettyPrint=false')).json();
+    assert.equal(got.responseContext.mainAppWebResponseContext.datasyncId, served, '頁面照樣拿得到回應');
+    p.rows.push(makeRow(video(5)));
+    await new Promise((r) => setTimeout(r, 5));
+    p.set({ ...REAL, watch: 'unseen' });
+    await p.$('del').onclick();
+    assert.deepEqual(ids(p), want, p.status());
+    if (!want.length) assert.match(p.status(), /^錯誤：.*換過帳號或頻道/);
+  }
+});
