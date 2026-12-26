@@ -2127,3 +2127,29 @@ test('按下時 YouTube 自己正在載入舊排序的下一頁、比換排序�
   assert.deepEqual([ids(q), log], [[], []]);
   assert.match(q.status(), /已停止，沒有刪除任何影片/);
 });
+
+test('回報失敗的那一批其實移除了一部分，離開清單再回來、YouTube 沿用舊的第一頁：再載入會跳過影片，「最舊 N 部」不能往後多選', async () => {
+  let live = Array.from({ length: 15 }, (_, i) => i), at = 5;
+  const p = boot({ continuation: () => at < live.length, statuses: ['STATUS_FAILED'],
+    onLoad: (rows) => setTimeout(() => { rows.push(...live.slice(at, at + 5).map((i) => makeRow(video(i)))); at += 5; }, 1),
+    onEdit: (ep, page, k) => {
+      if (k > 1) return;
+      live = live.filter((i) => i > 1);
+      setTimeout(() => p.$('stop').onclick(), 20);
+    } });
+  p.set({ ...REAL, oldest: '10' });
+  await p.$('del').onclick();
+  assert.equal(p.status(), '已停止，移除 0 部。');
+  // 點進影片再按上一頁：只剩一開始那一頁，下一頁接著舊的位置載入
+  p.navigate('?v=v1&list=WL', '/watch');
+  at = 5;
+  refill(p.rows, OLDEST);
+  p.navigate('?list=WL');
+  await p.$('del').onclick();
+  assert.equal(p.sent.length, 1, `多送了 ${ids(p).slice(10)}`);
+  assert.match(p.status(), /^錯誤：之前有一批移除失敗.*請重新整理頁面/);
+  // 只看內容的條件照常
+  p.set({ oldest: '', kw: 'title 3' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p).slice(10), ['s3']);
+});

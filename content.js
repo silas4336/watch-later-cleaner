@@ -823,6 +823,8 @@
   const sync = () => {
     bindAccount();
     sortedHead = null;
+    // 離開過的清單再回來時，YouTube 可能只留舊的第一頁，接著載入一樣會跳過影片：失敗當時載入的部數不能再當準
+    for (const pid of failedLists.keys()) if (location.pathname !== '/playlist' || pid !== listId()) failedLists.set(pid, 0);
     // 換到別份清單時 YouTube 會重用影片元件，上一份的紅框會留在不相干的影片上，看起來像是要刪它
     if (location.pathname === '/playlist' && listId() !== outlined) {
       outlined = listId();
