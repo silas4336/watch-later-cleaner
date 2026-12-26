@@ -257,12 +257,15 @@
   };
   // 按上一頁、下一頁沒有點擊，最後一次點擊之後才載入的影片會漏記。navigate 事件在網址換掉之前發出，這時畫面上的都還是舊清單的
   navigation.addEventListener('navigate', noteSeen);
-  const chipAhead = () => beforeClick !== null && beforeClick.chip !== sortChip() && items().some((e) => beforeClick.data.has(e.data));
+  // 「載入更多」的指令還是換排序前的那一個：影片換好了它還沒換的話，載入的會是舊排序的下一頁，「最舊 N 部」後面就接到最新的影片
+  const staleMore = (old) => old !== undefined && more() === old;
+  const chipAhead = () => beforeClick !== null && beforeClick.chip !== sortChip()
+    && (staleMore(beforeClick.more) || items().some((e) => beforeClick.data.has(e.data)));
   document.addEventListener('click', () => {
     if (location.pathname !== '/playlist') return;
     noteSeen();
     if (chipAhead()) return;
-    beforeClick = { chip: sortChip(), data: new Set(items().map((e) => e.data)) };
+    beforeClick = { chip: sortChip(), more: more(), data: new Set(items().map((e) => e.data)) };
   }, true);
   // 現在是不是「最舊在前」，只信兩種看得到的證據：我們自己切換並確認過之後順序沒變，或畫面上的排序標籤。
   // 不看隱藏資料的 selected：使用者從下拉選單換排序後它不會更新，照過期的值算「最舊 N 部」會刪到最新的 N 部
@@ -282,9 +285,9 @@
     }
     sortedHead = null;
     if (which === NEWEST) chipStale = true;
-    const old = new Set(items().map((e) => e.data));
+    const old = new Set(items().map((e) => e.data)), oldMore = more();
     app().resolveCommand(ep);
-    const changed = await waitFor(() => { const now = items(); return now.length > 0 && !now.some((e) => old.has(e.data)); });
+    const changed = await waitFor(() => { const now = items(); return now.length > 0 && !staleMore(oldMore) && !now.some((e) => old.has(e.data)); });
     // 資料可能分幾次填進來，先等齊再比順序；等不到就照有資料的比，比不出來由 reordered 擋下
     if (changed) await filled();
     if (stop) throw new Error('已停止，沒有刪除任何影片');

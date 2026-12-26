@@ -72,7 +72,7 @@ const newBrowser = () => {
     },
   };
 };
-function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account = 'A||', age = 0, sentAt = 0, loading = false, browse } = {}) {
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account = 'A||', age = 0, sentAt = 0, loading = false, browse, staleNext } = {}) {
   // loading：頁面還在載入，只跑了 document_start 的腳本；之後呼叫 idle() 才跑其他的
   // age：腳本執行時這一頁已經開了多久（毫秒）；sentAt：開了多久之後才送出頁面請求（前面有轉址）
   // account：這個分頁載入時登入的帳號（ytcfg 的 DATASYNC_ID），之後可以改 page.account；null 是頁面沒有 ytcfg
@@ -115,8 +115,13 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   const app = {
     resolveCommand(cmd) {
       // 換排序與載入下一頁預設什麼都不做，模擬逾時
-      if (cmd.loadMore) return onLoad(rows, page);
-      if (!cmd.playlistEditEndpoint) return onSort(rows, page, sortTitles[cmd.sortTo]);
+      if (cmd.loadMore) return onLoad(rows, page, cmd);
+      if (!cmd.playlistEditEndpoint) {
+        // 換排序是一份新的回應，「載入更多」的指令也跟著換；staleNext 是測它比影片晚換的情況
+        const fresh = () => { next.data = { continuationEndpoint: { loadMore: true, sortTo: cmd.sortTo } }; };
+        if (staleNext) staleNext(fresh); else fresh();
+        return onSort(rows, page, sortTitles[cmd.sortTo]);
+      }
       sent.push(cmd.playlistEditEndpoint);
       onEdit(cmd.playlistEditEndpoint, page, sent.length);
       const k = sent.length;
@@ -195,7 +200,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   const pageClick = () => { for (const fn of listeners.click ?? []) fn({ isTrusted: true, target: body }); };
   // 上一頁／下一頁：瀏覽器先發 navigate（網址還是舊的），再換網址，影片之後才由 YouTube 換掉
   const back = (search) => { for (const fn of listeners.navigate ?? []) fn({ navigationType: 'traverse' }); page.location.search = search; };
-  return { back, pageClick, userEdit, waits, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
+  return { next, back, pageClick, userEdit, waits, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
 }
 
 test('只在播放清單頁掛上面板，面板狀態列是 aria-live', () => {
@@ -2022,4 +2027,32 @@ test('回報失敗的那一批其實移除了一部分：之後再載入下一�
   await again.$('del').onclick();
   await again.$('del').onclick();
   assert.deepEqual(ids(again).slice(4), ['s0', 's1', 's2', 's3']);
+});
+
+test('換成最舊在前時影片先換好、「載入更多」還是舊排序的：不能拿它載入，否則後面接的是最新的影片', async () => {
+  const make = (user) => {
+    let page2 = false, renew;
+    const load = (rows, page, cmd) => setTimeout(() => {
+      // 舊指令接的是「最新在前」的第二頁
+      page2 = true;
+      rows.push(...(cmd.sortTo === 2 ? [5, 6, 7, 8, 9] : [14, 13, 12, 11, 10]).map((i) => makeRow(video(i))));
+    }, 1);
+    const p = boot({ sortIdx: 1, continuation: () => !page2, onLoad: load,
+      staleNext: (fresh) => { renew = fresh; setTimeout(fresh, 3); }, onSort: (rows) => refill(rows, OLDEST) });
+    refill(p.rows, [19, 18, 17, 16, 15]);
+    if (user) {
+      // 使用者自己用 YouTube 的選單換的，標籤和影片都換了，只剩「載入更多」還沒
+      p.pageClick();
+      p.chips[0].textContent = '新增日期（最舊）';
+      refill(p.rows, OLDEST);
+      setTimeout(() => { p.next.data = { continuationEndpoint: { loadMore: true, sortTo: 2 } }; }, 3);
+    }
+    p.set({ ...REAL, oldest: '8' });
+    return p;
+  };
+  for (const user of [false, true]) {
+    const p = make(user);
+    await p.$('del').onclick();
+    assert.ok(ids(p).every((id) => Number(id.slice(1)) < 8), `${user}：${ids(p)}`);
+  }
 });
