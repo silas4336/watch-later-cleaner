@@ -17,6 +17,8 @@
   // chipStale：我們送過「最新在前」的指令（確認方向用），畫面上的排序標籤不會跟著變，這一頁之後都不能再信它
   let stop = false, busy = false, sortedHead = null, chipStale = false, runList = null;
   const dirtyLists = new Set();
+  // YouTube 回報失敗的清單，以及當時已載入幾部。失敗的那一批會不會其實移除了一部分，沒有驗證過
+  const failedLists = new Map();
   // 別的分頁改過清單後，這一頁載入的位置一樣不準。改過的時間記在 localStorage，比這一頁開始載入的時間晚就要重新整理
   // 用「現在－已經過的時間」算載入時間，不用 performance.timeOrigin：電腦睡眠或校時後它會和 Date.now() 對不起來
   const bornAt = Date.now() - performance.now();
@@ -566,6 +568,10 @@
     const unconfirmed = await checkAccount();
     // 載入途中使用者自己移除或搬動了影片：下一頁會跳過影片，位置已經不準
     if (isDirty(runList)) throw new Error('清單在載入途中被修改過，沒有刪除任何影片。請重新整理頁面再操作');
+    // 之前失敗的那一批如果移除了一部分，之後才載入的頁面會跳過幾部，「最舊 N 部」就會往後多選。內容條件和順序無關，不受影響
+    if (f.oldest && loaded() > (failedLists.get(runList) ?? Infinity)) {
+      throw new Error('之前有一批移除失敗，之後才載入的影片位置可能不準，沒有刪除任何影片。請重新整理頁面再操作');
+    }
     // 載入途中切走：畫面上已經是別的清單的影片，不能拿來算
     if (leftRun()) throw new Error('已離開原本的清單，沒有刪除任何影片');
     // 同一部重複出現時只看第一個：重複的若佔了「保留最新 N 部」的名額，該保留的影片會因為另一個元件而被選中
@@ -714,6 +720,7 @@
       const res = left.length ? await edit(pid, left) : { status: 'STATUS_SUCCEEDED' };
       // 沒有收到結果（逾時、回應不是 JSON）時伺服器可能已經刪了，一樣要重新整理才能再選
       if (!res.status) markDirty(pid);
+      else if (res.status !== 'STATUS_SUCCEEDED' && !failedLists.has(pid)) failedLists.set(pid, loaded());
       // 沒有結果的那次之後，重試得到明確的失敗也不能證明那次沒刪到（影片已經不在時，重試本來就會失敗），要成功才算有結果
       // 沒有權限（401／403）或被限速（429）是伺服器沒有執行，不算結果不明；但更早那次沒收到結果的仍然要說
       const denied = res.http === 401 || res.http === 403;

@@ -1996,3 +1996,30 @@ test('按刪除之前自己捲動載入的回應就說是另一個帳號：一�
     if (!want.length) assert.match(p.status(), /^錯誤：.*換過帳號或頻道/);
   }
 });
+
+test('回報失敗的那一批其實移除了一部分：之後再載入下一頁會跳過影片，「最舊 N 部」不能往後多選', async () => {
+  for (const partial of [true, false]) {
+    // 伺服器上最舊的 10 部，一頁 5 部，下一頁從已載入的位置接著給
+    let live = Array.from({ length: 10 }, (_, i) => i), at = 5;
+    const p = boot({ continuation: () => at < live.length, statuses: ['STATUS_FAILED'],
+      onLoad: (rows) => setTimeout(() => { rows.push(...live.slice(at, at + 5).map((i) => makeRow(video(i)))); at += 5; }, 1),
+      onEdit: (ep, page, k) => {
+        if (k > 1) return;
+        if (partial) live = live.filter((i) => i > 1);
+        setTimeout(() => p.$('stop').onclick(), 20);
+      } });
+    p.set({ ...REAL, oldest: '4' });
+    await p.$('del').onclick();
+    assert.equal(p.status(), '已停止，移除 0 部。');
+    // 不必再載入的話照常能重試；要載入更多才算得出來的不行
+    p.set({ oldest: '7' });
+    await p.$('del').onclick();
+    assert.equal(p.sent.length, 1, p.status());
+    assert.match(p.status(), /^錯誤：之前有一批移除失敗.*請重新整理頁面/);
+  }
+  const again = boot({ statuses: ['STATUS_FAILED'], onEdit: (ep, page, k) => { if (k === 1) setTimeout(() => again.$('stop').onclick(), 20); } });
+  again.set({ ...REAL, oldest: '4' });
+  await again.$('del').onclick();
+  await again.$('del').onclick();
+  assert.deepEqual(ids(again).slice(4), ['s0', 's1', 's2', 's3']);
+});
