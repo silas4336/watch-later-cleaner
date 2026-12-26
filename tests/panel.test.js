@@ -2056,3 +2056,37 @@ test('換成最舊在前時影片先換好、「載入更多」還是舊排序�
     assert.ok(ids(p).every((id) => Number(id.slice(1)) < 8), `${user}：${ids(p)}`);
   }
 });
+
+test('別的分頁有一批回報失敗、其實移除了一部分：先前就開著的分頁「最舊 N 部」不能往後多選，重新整理後可以', async () => {
+  let live = Array.from({ length: 10 }, (_, i) => i);
+  const browser = newBrowser();
+  const open = (opts) => {
+    let at = 5;
+    const p = boot({ browser, n: 0, continuation: () => at < live.length,
+      onLoad: (rows) => setTimeout(() => { rows.push(...live.slice(at, at + 5).map((i) => makeRow(video(i)))); at += 5; }, 1), ...opts });
+    p.rows.push(...live.slice(0, 5).map((i) => makeRow(video(i))));
+    return p;
+  };
+  const early = open();
+  const a = open({ statuses: ['STATUS_FAILED'], onEdit: () => {
+    live = live.filter((i) => i > 1);
+    setTimeout(() => a.$('stop').onclick(), 20);
+  } });
+  a.set({ ...REAL, oldest: '2' });
+  await a.$('del').onclick();
+  // 這個分頁打開時最舊的 7 部是 s0～s6；接著載入會跳過 s5、s6，變成選到 s7、s8
+  early.set({ ...REAL, oldest: '7' });
+  await early.$('del').onclick();
+  assert.deepEqual(ids(early), []);
+  assert.match(early.status(), /^錯誤：之前有一批移除失敗.*請重新整理頁面/);
+  // 和順序無關的條件照常
+  early.set({ oldest: '', kw: 'title 3' });
+  await early.$('del').onclick();
+  assert.deepEqual(ids(early), ['s3']);
+  live = live.filter((i) => i !== 3);
+  await new Promise((r) => setTimeout(r, 5));
+  const fresh = open();
+  fresh.set({ ...REAL, oldest: '6' });
+  await fresh.$('del').onclick();
+  assert.deepEqual(ids(fresh), ['s2', 's4', 's5', 's6', 's7', 's8']);
+});

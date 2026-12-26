@@ -19,6 +19,14 @@
   const dirtyLists = new Set();
   // YouTube 回報失敗的清單，以及當時已載入幾部。失敗的那一批會不會其實移除了一部分，沒有驗證過
   const failedLists = new Map();
+  // 別的分頁也要知道：失敗的時間記在 localStorage，比這一頁開始載入的時間晚就不能再載入更多來算「最舊 N 部」
+  const failedKey = (pid) => `wlCleaner:failed:${pid}`;
+  const noteFailed = (pid) => {
+    if (!failedLists.has(pid)) failedLists.set(pid, loaded());
+    try { localStorage.setItem(failedKey(pid), String(Date.now())); } catch (e) { console.warn('[WL cleaner] 無法通知其他分頁有一批失敗', e); }
+  };
+  // 失敗之後最多可以用到第幾部；沒有失敗過是不限。別的分頁失敗時這一頁載入了幾部已經無從得知，一律重新整理
+  const trusted = (pid) => failedLists.get(pid) ?? (since(failedKey(pid)) ? 0 : Infinity);
   // 別的分頁改過清單後，這一頁載入的位置一樣不準。改過的時間記在 localStorage，比這一頁開始載入的時間晚就要重新整理
   // 用「現在－已經過的時間」算載入時間，不用 performance.timeOrigin：電腦睡眠或校時後它會和 Date.now() 對不起來
   const bornAt = Date.now() - performance.now();
@@ -40,10 +48,11 @@
       return () => {};
     }
   };
-  const isDirty = (pid) => {
-    if (dirtyLists.has(pid)) return true;
+  const isDirty = (pid) => dirtyLists.has(pid) || since(changedKey(pid));
+  // 記下的時間是不是在這一頁開始載入之後
+  const since = (key) => {
     try {
-      const t = Number(localStorage.getItem(changedKey(pid)));
+      const t = Number(localStorage.getItem(key));
       // 比現在還晚的是時鐘被往回調過，不算，否則怎麼重新整理都不能用
       return t >= bornAt && t <= Date.now();
     } catch (e) {
@@ -575,7 +584,7 @@
     // 載入途中使用者自己移除或搬動了影片：下一頁會跳過影片，位置已經不準
     if (isDirty(runList)) throw new Error('清單在載入途中被修改過，沒有刪除任何影片。請重新整理頁面再操作');
     // 之前失敗的那一批如果移除了一部分，之後才載入的頁面會跳過幾部，「最舊 N 部」就會往後多選。內容條件和順序無關，不受影響
-    if (f.oldest && loaded() > (failedLists.get(runList) ?? Infinity)) {
+    if (f.oldest && loaded() > trusted(runList)) {
       throw new Error('之前有一批移除失敗，之後才載入的影片位置可能不準，沒有刪除任何影片。請重新整理頁面再操作');
     }
     // 載入途中切走：畫面上已經是別的清單的影片，不能拿來算
@@ -726,7 +735,7 @@
       const res = left.length ? await edit(pid, left) : { status: 'STATUS_SUCCEEDED' };
       // 沒有收到結果（逾時、回應不是 JSON）時伺服器可能已經刪了，一樣要重新整理才能再選
       if (!res.status) markDirty(pid);
-      else if (res.status !== 'STATUS_SUCCEEDED' && !failedLists.has(pid)) failedLists.set(pid, loaded());
+      else if (res.status !== 'STATUS_SUCCEEDED') noteFailed(pid);
       // 沒有結果的那次之後，重試得到明確的失敗也不能證明那次沒刪到（影片已經不在時，重試本來就會失敗），要成功才算有結果
       // 沒有權限（401／403）或被限速（429）是伺服器沒有執行，不算結果不明；但更早那次沒收到結果的仍然要說
       const denied = res.http === 401 || res.http === 403;
