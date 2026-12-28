@@ -109,11 +109,15 @@
 
   // 只靠 MutationObserver 等待：背景分頁的 setTimeout 會被 Chrome 節流到最慢一分鐘一次
   // 按停止時立刻醒來，回傳當下條件是否成立
+  // checks：條件不只看畫面、也看 YouTube 的回應時（見 applySort），回應到了要再檢查一次
+  const checks = new Set();
   const waitFor = (cond, ms = 30000) => new Promise((resolve) => {
     if (cond()) return resolve(true);
-    const finish = (r) => { mo.disconnect(); clearTimeout(t); wakers.delete(onHalt); resolve(r); };
+    const finish = (r) => { mo.disconnect(); clearTimeout(t); wakers.delete(onHalt); checks.delete(check); resolve(r); };
     const onHalt = () => finish(cond());
-    const mo = new MutationObserver(() => { if (cond()) finish(true); });
+    const check = () => { if (cond()) finish(true); };
+    checks.add(check);
+    const mo = new MutationObserver(check);
     mo.observe(document.querySelector('ytd-app') || document.body, { childList: true, subtree: true });
     const t = setTimeout(() => finish(cond()), ms);
     wakers.add(onHalt);
@@ -159,12 +163,19 @@
     const ms = /^\s*\d+\s*$/.test(v) ? v * 1000 : Date.parse(v) - Date.now();
     return Number.isNaN(ms) ? undefined : Math.max(0, ms);
   };
+  // 送出換排序指令之後才發出的請求，回應裡的清單內容（每個回應一串 setVideoId，照順序）。
+  // 哪一個請求記到哪一次指令，在請求送出的當下就決定，遲到的回應不會算到下一個指令頭上
+  let heard = null;
+  // 不管包在哪一層：換排序的內容可能在 edit_playlist 的回應裡，也可能在之後另一個載入清單的回應裡
+  const rowsIn = (j) => (j && typeof j === 'object'
+    ? Object.entries(j).flatMap(([k, v]) => (k === 'playlistVideoRenderer' ? [v?.setVideoId] : rowsIn(v))) : []);
+  const hear = (into, j) => { const ids = into ? rowsIn(j) : []; if (ids.length) into.push(ids); };
   // w 是送出當下在等的那一批：重試的內容和第一次一樣，要靠它分出是哪一次的回應
-  async function track(w, reading, sending) {
+  async function track(w, reading, sending, into) {
     const replied = sending.then(
       (r) => {
         const res = { http: r.status, retryAfterMs: retryAfterMs(r.headers.get('retry-after')) };
-        return r.clone().json().then((j) => { noteServed(j); return { ...res, status: j?.status }; }, () => res);
+        return r.clone().json().then((j) => { noteServed(j); hear(into, j); return { ...res, status: j?.status }; }, () => res);
       },
       (e) => ({ network: String(e?.message ?? e) }),
     );
@@ -195,6 +206,7 @@
   }
   // 還沒回來的「載入清單」請求（換排序、下一頁）。換排序前要等它們回來，見 applySort
   const loadingLists = new Set();
+  const pending = (reading) => { const p = reading.then(() => { loadingLists.delete(p); [...checks].forEach((f) => f()); }); loadingLists.add(p); };
   const listsSettled = () => new Promise((resolve) => {
     const finish = () => { clearTimeout(t); wakers.delete(finish); resolve(); };
     const t = setTimeout(finish, 60000);
@@ -203,21 +215,22 @@
   });
   const origFetch = window.fetch;
   window.fetch = async function (...a) {
-    const url = String(a[0]?.url ?? a[0]);
+    const url = String(a[0]?.url ?? a[0]), into = heard;
     if (!url.includes(EDIT_API)) {
       const got = origFetch.apply(this, a);
       // 換排序、載入下一頁的回應也看得出帳號，不必等到送出第一批才知道。
       // 還沒按按鈕時也要看：使用者自己捲動載入的可能已經是另一個帳號的影片。別的頁面（首頁等）不多讀
       if (url.includes('/youtubei/v1/browse')) {
-        const reading = got.then((r) => (busy || location.pathname === '/playlist' ? r.clone().json() : null)).then(noteServed).catch((e) => console.warn('[WL cleaner] 讀不到這個回應的帳號', e))
-          .then(() => loadingLists.delete(reading));
-        loadingLists.add(reading);
+        pending(got.then((r) => (busy || location.pathname === '/playlist' ? r.clone().json() : null)).then((j) => { noteServed(j); hear(into, j); })
+          .catch((e) => console.warn('[WL cleaner] 讀不到這個回應的帳號與內容', e)));
       }
       return got;
     }
     const w = waiter, reading = readEdit(a);
     const sending = origFetch.apply(this, a);
-    track(w, reading, sending).catch((e) => console.error('[WL cleaner]', e));
+    const tracked = track(w, reading, sending, into).catch((e) => console.error('[WL cleaner]', e));
+    // 換排序也走 edit_playlist：不是我們在刪的，一樣要等它回來
+    if (!w) pending(tracked);
     return sending;
   };
   // 回傳 { http, status, retryAfterMs }；逾時是 timeout、斷線是 network；連請求都對不上是 unsure（不能當成功，也不能重送）
@@ -259,20 +272,24 @@
   const startsWith = (head) => { const now = order(); return head.every((id, i) => now[i] === id); };
   const text = (e) => e?.textContent?.replace(/\s+/g, ' ').trim() || '';
   // 畫面上的排序標籤；沒有或不只一個像的是 null
-  const sortChip = () => {
+  const chipEl = () => {
     const titles = sortItems().map((s) => s.title);
-    const chips = $$('chip-bar-view-model chip-view-model').map(text).filter((c) => titles.includes(c));
+    const chips = $$('chip-bar-view-model chip-view-model').filter((c) => titles.includes(text(c)));
     return chips.length === 1 ? chips[0] : null;
   };
+  const sortChip = () => { const c = chipEl(); return c && text(c); };
   // 使用者用 YouTube 的選單換排序時，標籤可能先變、清單晚一點才換。每次點擊前記下當時的標籤與影片，
   // 標籤變了、畫面上卻還有點擊前的影片，就還不能信標籤
   let beforeClick = null;
   // 每份影片資料第一次看到時在哪份清單（點擊時、以及離開這份清單前都會記）。失效影片可能沒有清單欄位，
   // 換清單時影片只換了一部分的話，要靠它認出上一份清單留下來的
   const seenIn = new WeakMap();
+  // 排序標籤的元件是在哪份清單看到的；換清單後 YouTube 重用同一個元件的話，分不出上面寫的是哪一份的排序，記成 null（一律不信）
+  const chipIn = new WeakMap();
   const noteSeen = () => {
     if (location.pathname !== '/playlist') return;
     items().forEach((e) => { if (!seenIn.has(e.data)) seenIn.set(e.data, listId()); });
+    $$('chip-bar-view-model chip-view-model').forEach((c) => chipIn.set(c, chipIn.has(c) && chipIn.get(c) !== listId() ? null : listId()));
   };
   // 按上一頁、下一頁沒有點擊，最後一次點擊之後才載入的影片會漏記。navigate 事件在網址換掉之前發出，這時畫面上的都還是舊清單的
   navigation.addEventListener('navigate', noteSeen);
@@ -291,11 +308,20 @@
   const knownOldest = () => {
     if (sortedHead?.length && startsWith(sortedHead)) return true;
     if (chipStale || chipAhead()) return false;
-    const chip = sortChip();
-    return chip !== null && titleIs(OLDEST, chip);
+    const chip = chipEl();
+    return chip !== null && titleIs(OLDEST, text(chip)) && (!chipIn.has(chip) || chipIn.get(chip) === listId());
   };
-  // 送出排序指令，等畫面上原本的影片資料全部換掉（只看第一部的話，新舊混在一起時就會誤以為換好了）
-  async function applySort(which) {
+  const bail = () => {
+    if (stop) throw new Error('已停止，沒有刪除任何影片');
+    if (leftRun()) throw new Error('已離開原本的清單，沒有刪除任何影片');
+  };
+  // 送出排序指令，等畫面上原本的影片資料全部換掉（只看第一部的話，新舊混在一起時就會誤以為換好了）。回傳：
+  // before：送出前一刻的畫面。要在這裡記：等別的清單回來的時候畫面可能變過，那次變化不能算成這個指令的效果
+  // swapped：false 是送出後畫面完全沒動。多半是已經在這個排序、YouTube 就不重新載入；不算錯，但也不能證明什麼，由呼叫端確認
+  // 送出後收到了清單內容的話，畫面要和它對得上才算換好：使用者剛用選單換了別的排序時，那次的畫面可能這時候才出現。
+  // strict：沒有收到內容、對不了的也不算
+  const UNSURE = '無法確認清單是不是「最舊在前」，沒有刪除任何影片。請在 YouTube 的排序選單先選「新增日期（最新）」，等清單換好再按一次；還是不行就重新整理頁面';
+  async function applySort(which, strict = false) {
     const found = sortItems().filter((s) => titleIs(which, s.title));
     const ep = found.length === 1 && found[0].serviceEndpoint;
     if (!ep) {
@@ -305,19 +331,43 @@
     // 使用者捲到底時 YouTube 會自己載入舊排序的下一頁；比換排序晚回來的話會接在新清單後面，「最舊 N 部」就選到最新的影片
     if (loadingLists.size) {
       await listsSettled();
-      if (stop) throw new Error('已停止，沒有刪除任何影片');
+      bail();
       if (loadingLists.size) throw new Error('YouTube 還在載入清單，現在換排序可能會混到舊的影片，沒有刪除任何影片。請等載入完或重新整理後再試');
     }
     sortedHead = null;
     if (which === NEWEST) chipStale = true;
-    const old = new Set(items().map((e) => e.data)), oldMore = more();
-    app().resolveCommand(ep);
-    const changed = await waitFor(() => { const now = items(); return now.length > 0 && !staleMore(oldMore) && !now.some((e) => old.has(e.data)); });
+    const before = snap(), old = new Set(items().map((e) => e.data)), oldMore = more();
+    const told = heard = [];
+    // 收到的內容照順序接起來（同一份給了兩次只算一次、自動載入的下一頁接在後面），畫面開頭要依同樣的順序顯示其中大半。
+    // 不要求每一部都在：有的可能沒有顯示出來。途中使用者自己又換了別的排序時會多一份不同的內容，接起來就對不上
+    const matched = () => {
+      const all = [...new Set(told.flat())], shown = new Set(order()), ids = all.filter((id) => shown.has(id));
+      return ids.length * 2 > all.length && startsWith(ids);
+    };
+    const done = () => {
+      const now = items();
+      return now.length > 0 && !loadingLists.size && !staleMore(oldMore) && !now.some((e) => old.has(e.data)) && (told.length ? matched() : !strict);
+    };
+    // YouTube 還有動靜：請求還沒回來，或回應給了和畫面不同的內容、還沒顯示出來
+    const coming = () => loadingLists.size > 0 || (told.length > 0 && !matched());
+    let swapped;
+    try {
+      app().resolveCommand(ep);
+      // 4 秒內沒有動靜就不必乾等 30 秒：和刪除是同一種指令，要送的話馬上就會送
+      swapped = await waitFor(done, 4000);
+      if (!swapped && !stop && coming()) swapped = await waitFor(done, 26000);
+    } finally {
+      heard = null;
+    }
     // 資料可能分幾次填進來，先等齊再比順序；等不到就照有資料的比，比不出來由 reordered 擋下
-    if (changed) await filled();
-    if (stop) throw new Error('已停止，沒有刪除任何影片');
-    // 沒等到清單換掉就不能當成「最舊在前」：照舊順序算「最舊 N 部」會選到別的影片
-    if (!changed) throw new Error('切換排序逾時，沒有刪除任何影片。請重新整理頁面後再試');
+    if (swapped) await filled();
+    bail();
+    // 換到一半、或還在路上：不知道畫面是哪個排序的，不能往下
+    const now = items();
+    if (!swapped && (coming() || more() !== oldMore || now.length !== old.size || !now.every((e) => old.has(e.data)))) {
+      throw new Error(strict ? UNSURE : '切換排序逾時，沒有刪除任何影片。請重新整理頁面後再試');
+    }
+    return { before, swapped };
   }
   // 順序真的換了嗎：第一部不同，而且兩邊都有的影片相對順序也變了。
   // 只看第一部的話，排序沒生效、重新載入時剛好有新影片加在最上面（或第一部剛被移除），也會被當成換好了
@@ -329,6 +379,8 @@
     const shared = from.filter((id) => at.has(id)).map((id) => at.get(id));
     return from[0] !== to[0] && (shared.length < 2 ? !b1 && !b2 : shared.some((x, i) => i > 0 && x < shared[i - 1]));
   };
+  // 開頭一段完全相同（載入的頁數可能不同，比短的那一邊）。只比第一部的話，換成別的排序時可能剛好相同
+  const sameHead = ({ ids: x }, { ids: y }) => x.slice(0, y.length).every((id, i) => id === y[i]);
   // resorted：這次真的把使用者的排序換掉了。這個設定會留在 YouTube 上，要在結果裡說
   let resorted = false;
   // 回傳確認過是「最舊在前」的順序；空清單或影片還沒顯示時是空陣列（沒有東西可以確認）
@@ -336,25 +388,30 @@
     resorted = false;
     // 有清單還在載入時分不出是哪個排序的（使用者可能剛換過）：不信現在的畫面，等它回來後重新切一次
     if (!loadingLists.size && knownOldest()) return order();
-    const before = snap();
-    if (!before.ids.length) return [];
+    if (!items().length) return [];
     // 畫面還是上一份清單時，接著換成這份清單的影片會被誤認成「排序換好了」，
     // 其實還是原本的順序（可能是最新在前），「刪除最舊 N 部」就會刪到最新的
     assertOwned(items());
     say('切換排序為「新增日期（最舊）」…');
-    await applySort(OLDEST);
-    resorted = reordered(before, snap());
+    const first = await applySort(OLDEST);
+    resorted = first.swapped && reordered(first.before, snap());
     // 影片元件先出現、資料晚一點才填進來時，有資料的可能暫時只有一部，不能當成「只有一部的清單」而跳過確認
     if (!resorted && ($$(ITEM).length > 1 || more())) {
-      // 順序沒變：可能本來就是最舊在前，也可能指令沒生效。切到「最新」再切回來，順序有跟著變才算數
+      // 順序沒變：可能本來就是最舊在前（YouTube 收到同一個排序多半不重新載入），也可能指令沒生效。
+      // 切到「最新」再切回來，順序有跟著變才算數
       say('確認排序方向…');
-      const unsure = '無法確認清單是不是「最舊在前」，沒有刪除任何影片。請在 YouTube 把排序改成「新增日期（最舊）」、重新整理頁面後再試';
-      const oldest = snap();
-      await applySort(NEWEST);
+      // 剛才完全沒有反應的話，也可能只是很慢：它的結果要是拖到下一步才出現，每一步都差一拍，看起來一樣有跟著變。
+      // 所以之後每一步的畫面都要和該次指令的回應內容對得上
+      const strict = !first.swapped;
+      const { before: start, swapped } = await applySort(NEWEST, strict);
+      if (!swapped) throw new Error(UNSURE);
       const newest = snap();
-      if (!reordered(oldest, newest)) throw new Error(unsure);
-      await applySort(OLDEST);
-      if (order()[0] !== oldest.ids[0] || !reordered(newest, snap())) throw new Error(unsure);
+      const back = await applySort(OLDEST, strict);
+      if (!back.swapped) throw new Error('切回「新增日期（最舊）」時沒有反應，沒有刪除任何影片。清單現在可能是「新增日期（最新）」，請再按一次；還是不行就重新整理頁面');
+      const oldest = snap();
+      // 原本是最舊在前就要變回原本的樣子；不然原本就要是最新在前（第一次的指令沒生效，這次才換過來）。兩個都不是就不知道發生了什麼事
+      resorted = sameHead(start, newest);
+      if (!reordered(newest, oldest) || !(resorted || sameHead(start, oldest))) throw new Error(UNSURE);
     }
     return (sortedHead = order());
   }

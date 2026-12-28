@@ -88,7 +88,7 @@ const newBrowser = () => {
     },
   };
 };
-function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account = 'A||', age = 0, sentAt = 0, loading = false, browse, staleNext } = {}) {
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account = 'A||', age = 0, sentAt = 0, loading = false, browse, staleNext, patience = 5 } = {}) {
   // loading：頁面還在載入，只跑了 document_start 的腳本；之後呼叫 idle() 才跑其他的
   // age：腳本執行時這一頁已經開了多久（毫秒）；sentAt：開了多久之後才送出頁面請求（前面有轉址）
   // account：這個分頁載入時登入的帳號（ytcfg 的 DATASYNC_ID），之後可以改 page.account；null 是頁面沒有 ytcfg
@@ -179,7 +179,8 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     URLSearchParams,
     Request, Response, ReadableStream, DecompressionStream,
     // 長的等待縮短：edit 逾時 60 秒變 100 毫秒（回應都在這之前到才算準時），其他（載入逾時 30 秒等）變幾毫秒；退避 5 秒照真的等，才測得出停止有沒有立刻醒來；fast 連退避也縮短（隨機情境用）
-    setTimeout: (fn, ms) => waits.push(ms) && setTimeout(fn, ms === 60000 ? 100 : ms >= 10000 || fast ? Math.min(ms, 5) : ms),
+    // 4 秒是換排序後「YouTube 有沒有理會」的等待，也要縮短；patience 是縮短成幾毫秒，假伺服器的回應比較慢時調大
+    setTimeout: (fn, ms) => waits.push(ms) && setTimeout(fn, ms === 60000 ? 100 : ms >= 10000 || ms === 4000 || fast ? Math.min(ms, patience) : ms),
     clearTimeout,
     addEventListener(type, fn) { (listeners[type] ??= []).push(fn); },
     removeEventListener(type, fn) { listeners[type] = (listeners[type] ?? []).filter((f) => f !== fn); },
@@ -210,13 +211,13 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     for (const fn of listeners['yt-navigate-finish'] ?? []) fn();
   };
   // 使用者自己在同一個分頁用 YouTube 的選單修改清單
-  const userEdit = (payload, body) => post(payload, async () => ({ body }));
+  const userEdit = (payload, body) => post(payload, async () => ({ body: await body }));
   // waits：content.js 要求過的等待毫秒數（縮短前）
   // 使用者點了頁面上的東西（例如 YouTube 自己的排序選單）
   const pageClick = () => { for (const fn of listeners.click ?? []) fn({ isTrusted: true, target: body }); };
   // 上一頁／下一頁：瀏覽器先發 navigate（網址還是舊的），再換網址，影片之後才由 YouTube 換掉
   const back = (search) => { for (const fn of listeners.navigate ?? []) fn({ navigationType: 'traverse' }); page.location.search = search; };
-  return { host: body.children[0], root, next, back, pageClick, userEdit, waits, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
+  return { host: body.children[0], root, mutate, next, back, pageClick, userEdit, waits, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
 }
 
 test('只在播放清單頁掛上面板，面板狀態列是 aria-live', () => {
@@ -1149,6 +1150,8 @@ test('A3：認不得的修改動作（例如「移除看過的影片」）也算
   const select = async (action) => {
     const p = boot();
     await p.userEdit({ playlistId: 'WL', actions: [action] }, succeeded);
+    // 換排序的請求還沒處理完時會重新確認排序，這裡要測的是處理完之後
+    await new Promise((r) => setTimeout(r, 5));
     p.set({ ...REAL, oldest: '1' });
     await p.$('del').onclick();
     return p;
@@ -2324,5 +2327,280 @@ test('YouTube 拒絕這批（HTTP 400、404 等）：重試也不會成功，馬
     p.set({ ...REAL, oldest: '2' });
     await p.$('del').onclick();
     assert.equal(p.sent.length, 2, String(http));
+  }
+});
+
+// ---- 2026-12-28：清單本來就是最舊在前，YouTube 收到同一個排序不重新載入
+// 比較像真的 YouTube：畫面一變就通知 MutationObserver（其他測試只在等待到期時才檢查）；每份清單在伺服器上各有自己的排序設定；換排序和刪除一樣走 edit_playlist，回應裡帶新的清單內容，畫面晚一點才換。
+// lists：各清單目前的排序（鍵是清單 ID）；same：送了和目前一樣的排序時，'silent' 連請求都不送、'ack' 只回成功、'reload' 照樣重新載入；
+// chip：排序標籤，null 是讀不到；render(draw, k)：第 k 次換排序的畫面什麼時候換；extra(k)：第 k 次換排序的回應多帶什麼；
+// deaf：YouTube 不理會的排序選項；page：畫面只有前幾部（長清單的第一頁）；lag：換排序的回應要幾毫秒才到
+const ORDER = {
+  '新增日期（最舊）': (ids) => ids,
+  '新增日期（最新）': (ids) => ids.toReversed(),
+  // 第一部剛好和最舊在前相同
+  '發布日期（最舊）': ([a, ...rest]) => [a, ...rest.toReversed()],
+  '手動': (ids) => [...ids.slice(2), ...ids.slice(0, 2)],
+};
+const [OLD, NEW] = ['新增日期（最舊）', '新增日期（最新）'];
+function tube({ lists = { WL: OLD }, n = 5, same = 'silent', chip = null, render = (draw) => draw(), extra = () => ({}), deaf = [], page = n, lag = 0, onEdit, ...rest } = {}) {
+  const server = structuredClone(lists), log = [], all5 = Array.from({ length: n }, (_, i) => i);
+  let renew = () => {}, k = 0;
+  const content = (pid) => ORDER[server[pid]](all5).slice(0, page).map((i) => video(i, pid));
+  const show = (list) => { p.rows.splice(0, p.rows.length, ...list.map((d) => makeRow(d))); p.mutate(); };
+  const draw = (pid) => { renew(); show(content(pid)); };
+  const p = boot({
+    n: 0, chip, patience: 25, staleNext: (fresh) => { renew = fresh; }, onEdit: (ep, page, i) => onEdit?.(p, ep, i),
+    onSort: (rows, page, title) => {
+      const pid = new URLSearchParams(page.location.search).get('list');
+      log.push(title);
+      if (deaf.includes(title) || (server[pid] === title && same === 'silent')) return;
+      const again = server[pid] === title && same === 'ack', turn = ++k;
+      server[pid] = title;
+      // 換好的內容在這時就定了，之後再換排序不影響已經送出的回應
+      const list = content(pid), fresh = renew;
+      p.userEdit(
+        { playlistId: pid, actions: [{ action: 'ACTION_SET_PLAYLIST_VIDEO_ORDER' }] },
+        new Promise((r) => setTimeout(r, lag, { status: 'STATUS_SUCCEEDED', ...extra(turn), ...(!again && { onResponseReceivedActions: [{ reloadContinuationItemsCommand: { continuationItems: list.map((d) => ({ playlistVideoRenderer: d })) } }] }) })),
+      ).then(() => { if (!again) render(() => { fresh(); show(list); }, turn); });
+    },
+    ...rest,
+  });
+  draw('WL');
+  // 在 YouTube 裡點到另一份清單：瀏覽器先發 navigate，再換網址，影片換好後 YouTube 才說導覽完成。chips 不傳就是標籤還留著上一份清單的
+  const go = (pid, { chips } = {}) => {
+    p.pageClick();
+    p.back(`?list=${pid}`);
+    draw(pid);
+    if (chips) p.chips.splice(0, p.chips.length, ...chips.map((t) => Object.assign(new El('chip-view-model'), { textContent: t })));
+    p.navigate(`?list=${pid}`);
+  };
+  return Object.assign(p, { server, log, go, draw, show });
+}
+const del = async (p, o = {}) => { p.set({ ...REAL, oldest: '2', ...o }); await p.$('del').onclick(); return ids(p); };
+
+for (const same of ['silent', 'ack', 'reload']) {
+  test(`清單本來就是最舊在前、讀不到排序標籤、YouTube 收到同一個排序（${same}）：切到最新再切回來確認後照常刪，不會逾時`, async () => {
+    const p = tube({ same });
+    assert.deepEqual(await del(p), ['s0', 's1'], p.status());
+    assert.deepEqual(p.log, [OLD, NEW, OLD]);
+    assert.equal(p.server.WL, OLD, '排序設定照原樣留著');
+    assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 2 部。');
+  });
+}
+
+test('排序標籤還寫著別的排序、其實上次已經換成最舊在前（標籤沒跟著變）：一樣確認後照常刪', async () => {
+  const p = tube({ chip: NEW });
+  assert.deepEqual(await del(p), ['s0', 's1'], p.status());
+});
+
+for (const chip of [null, OLD]) {
+  test(`連續切兩份都是最舊在前的清單（排序標籤：${chip ?? '讀不到'}）：兩份都能確認，刪的是各自最舊的`, async () => {
+    const p = tube({ lists: { WL: OLD, PL2: OLD }, chip });
+    p.set({ oldest: '2' });
+    await p.$('prev').onclick();
+    assert.match(p.status(), /符合 2 部/);
+    p.go('PL2');
+    assert.deepEqual(await del(p), ['s0', 's1'], p.status());
+    assert.deepEqual(p.sent.map((e) => e.playlistId), ['PL2']);
+  });
+}
+
+test('切到別份清單、影片換好了但排序標籤還是上一份的「最舊」：新清單其實是最新在前，不能照標籤刪到最新的', async () => {
+  const p = tube({ lists: { WL: OLD, PL2: NEW }, chip: OLD });
+  p.go('PL2');
+  assert.deepEqual(await del(p), ['s0', 's1'], p.status());
+  assert.deepEqual(p.log, [OLD]);
+});
+
+test('排序標籤的元件被兩份清單輪流用過：回到第一份時也不信它', async () => {
+  const p = tube({ lists: { WL: NEW, PL2: OLD }, chip: NEW });
+  p.go('PL2');
+  p.chips[0].textContent = OLD;
+  p.go('WL');
+  assert.deepEqual(await del(p), ['s0', 's1'], p.status());
+});
+
+test('切到別份清單、排序標籤是新的元件：可以信，不必多切一次', async () => {
+  const p = tube({ lists: { WL: NEW, PL2: OLD }, chip: NEW });
+  p.go('PL2', { chips: [OLD] });
+  assert.deepEqual(await del(p), ['s0', 's1'], p.status());
+  assert.deepEqual(p.log, []);
+});
+
+test('確認過最舊在前之後，自己捲動、YouTube 正在載入下一頁時按刪除：不會逾時', async () => {
+  let arrive;
+  const p = tube({ chip: OLD, browse: () => new Promise((r) => { arrive = r; }) });
+  p.set({ oldest: '2' });
+  await p.$('prev').onclick();
+  const going = p.ctx.fetch('https://www.youtube.com/youtubei/v1/browse');
+  const pressed = del(p);
+  setTimeout(() => arrive({}), 10);
+  assert.deepEqual(await pressed, ['s0', 's1'], p.status());
+  await going;
+});
+
+test('只有一部影片、YouTube 不重新載入：沒有順序可言，照常刪', async () => {
+  const p = tube({ n: 1 });
+  assert.deepEqual(await del(p, { oldest: '1' }), ['s0'], p.status());
+});
+
+// 以下都是「不該刪」：放寬之後仍然要有看得到的證據
+const UNSURE = /^錯誤：無法確認清單是不是「最舊在前」，沒有刪除任何影片/;
+test('其實是最新在前、YouTube 兩個排序都不理會：不刪，並說怎麼處理', async () => {
+  const p = tube({ lists: { WL: NEW }, deaf: [OLD, NEW] });
+  assert.deepEqual(await del(p), []);
+  assert.match(p.status(), UNSURE);
+  assert.match(p.status(), /先選「新增日期（最新）」/, '改成最舊的話 YouTube 又不會重新載入，會再卡一次');
+});
+
+test('其實是最新在前、只有「最舊」不理會：不刪', async () => {
+  for (const same of ['silent', 'reload']) {
+    const p = tube({ lists: { WL: NEW }, deaf: [OLD], same });
+    assert.deepEqual(await del(p), [], same);
+    assert.match(p.status(), /^錯誤：.*沒有刪除任何影片/, same);
+  }
+});
+
+test('其實是手動排序、「最舊」不理會：切到最新後切不回來，不刪，並說排序可能停在最新', async () => {
+  const p = tube({ lists: { WL: '手動' }, deaf: [OLD] });
+  assert.deepEqual(await del(p), []);
+  assert.match(p.status(), /^錯誤：.*沒有刪除任何影片.*「新增日期（最新）」/);
+});
+
+test('其實是最新在前、畫面每次都慢一拍才換成上一個排序的結果：順序看起來有跟著變也不能信', async () => {
+  // 第一次「最舊」的畫面拖到送出「最新」之後才換，「最新」的又拖到第二次「最舊」之後：每一步都像有反應，其實差一拍
+  let late = () => {};
+  const p = tube({ lists: { WL: NEW }, render: (draw) => { const now = late; late = draw; now(); } });
+  assert.deepEqual(await del(p), []);
+  assert.match(p.status(), /^錯誤：.*沒有刪除任何影片/);
+});
+
+test('確認排序時畫面換了、卻沒有看到 YouTube 的回應：對不上是哪一個指令的結果，不刪', async () => {
+  // 第一次「最舊」沒有反應，之後畫面自己照著變，但沒有任何請求經過
+  let k = 0;
+  const p = boot({ chip: null, patience: 25, onSort: (rows, page, title) => { if (++k > 1) sorter()(rows, page, title); } });
+  assert.deepEqual(await del(p), []);
+  assert.match(p.status(), UNSURE);
+});
+
+test('確認到一半使用者自己換成別的排序、第一部剛好相同：不刪', async () => {
+  // 第二次「最舊」換好的同時，使用者選了「發布日期（最舊）」；YouTube 對同一個排序有沒有重新載入，走的確認方式不同
+  for (const [same, at] of [['silent', 2], ['reload', 3]]) {
+    const p = tube({ same, render: (draw, k) => {
+      draw();
+      if (k === at) { p.server.WL = '發布日期（最舊）'; p.draw('WL'); }
+    } });
+    assert.deepEqual(await del(p), [], same);
+    assert.match(p.status(), /^錯誤：.*沒有刪除任何影片/, same);
+  }
+});
+
+test('按下時使用者自己選的排序還在載入，換好後 YouTube 不理會「最舊」：那次變化不是我們換的，不能當成換好了', async () => {
+  let arrive;
+  const p = tube({ lists: { WL: NEW }, deaf: [OLD, NEW], browse: () => new Promise((r) => { arrive = r; }) });
+  const going = p.ctx.fetch('https://www.youtube.com/youtubei/v1/browse');
+  const pressed = del(p);
+  setTimeout(() => { p.server.WL = '手動'; p.draw('WL'); arrive({}); }, 10);
+  assert.deepEqual(await pressed, []);
+  assert.match(p.status(), UNSURE);
+  await going;
+});
+
+test('確認排序途中換了帳號（回應說是另一個帳號）：不刪', async () => {
+  const p = tube({ extra: (k) => (k === 1 ? { responseContext: { mainAppWebResponseContext: { datasyncId: 'B||' } } } : {}) });
+  assert.deepEqual(await del(p), []);
+  assert.match(p.status(), /^錯誤：這個分頁打開之後，瀏覽器的 YouTube 換過帳號或頻道/);
+});
+
+test('確認排序途中切到別份清單、或按停止：不刪', async () => {
+  for (const [what, act, msg] of [
+    ['切走', (p) => p.go('PL2'), /沒有刪除任何影片/],
+    ['網址先變', (p) => { p.back('?list=PL2'); p.draw('PL2'); }, /^錯誤：已離開原本的清單，沒有刪除任何影片/],
+    ['停止', (p) => p.$('stop').onclick(), /^錯誤：已停止，沒有刪除任何影片/],
+  ]) {
+    for (const at of [1, 2]) {
+      const p = tube({ lists: { WL: OLD, PL2: NEW }, render: (draw, k) => { draw(); if (k === at) act(p); } });
+      assert.deepEqual(await del(p), [], `${what} ${at}`);
+      assert.match(p.status(), msg, `${what} ${at}`);
+    }
+  }
+});
+
+test('切回最舊時畫面沒有換、停在最新在前（伺服器上已經是最舊，再送也不理會）：不刪；再按一次就換得過來，刪的是最舊的', async () => {
+  const p = tube({ render: (draw, k) => { if (k !== 2) draw(); } });
+  assert.deepEqual(await del(p), []);
+  assert.match(p.status(), UNSURE);
+  assert.deepEqual([p.server.WL, p.rows[0].data.setVideoId], [OLD, 's4']);
+  assert.deepEqual(await del(p), ['s0', 's1'], p.status());
+});
+
+test('確認到一半使用者用 YouTube 的選單換了別的排序（有請求、畫面也換好了）：不刪', async () => {
+  for (const [start, at] of [[OLD, 2], [NEW, 2]]) {
+    const p = tube({ lists: { WL: start }, render: (draw, k) => {
+      draw();
+      if (k !== at) return;
+      p.server.WL = '發布日期（最舊）';
+      const list = [0, 4, 3, 2, 1].map((i) => video(i));
+      p.userEdit({ playlistId: 'WL', actions: [{ action: 'ACTION_SET_PLAYLIST_VIDEO_ORDER' }] },
+        { status: 'STATUS_SUCCEEDED', contents: list.map((d) => ({ playlistVideoRenderer: d })) });
+      p.draw('WL');
+    } });
+    if (start === NEW) {
+      // 伺服器和畫面對不起來：畫面是最新在前，伺服器已經是最舊，第一次「最舊」就沒有反應
+      p.server.WL = OLD;
+    }
+    assert.deepEqual(await del(p), [], start);
+    assert.match(p.status(), /^錯誤：.*沒有刪除任何影片/, start);
+  }
+});
+
+test('按下時自己選的排序還在載入，換好後「最舊」只是重新載入、順序沒變：那次變化不是我們換的，不能當成換好了', async () => {
+  // 排序指令沒有生效，只會把目前的順序重新載入一次
+  let arrive;
+  const p = boot({ chip: null, patience: 25, browse: () => new Promise((r) => { arrive = r; }), onSort: (rows) => refill(rows, rows.map((e) => +e.data.setVideoId.slice(1))) });
+  refill(p.rows, NEWEST);
+  const going = p.ctx.fetch('https://www.youtube.com/youtubei/v1/browse');
+  const pressed = del(p);
+  setTimeout(() => { refill(p.rows, [2, 3, 4, 0, 1]); arrive({}); }, 10);
+  assert.deepEqual(await pressed, []);
+  assert.match(p.status(), UNSURE);
+  await going;
+});
+
+test('剛用 YouTube 的選單選了「最新」就按刪除，它的畫面比我們的指令晚換：不能把它當成「換成最舊在前」', async () => {
+  // late：使用者選的「最新」的回應到了之後，畫面隔幾毫秒才換；我們的指令的回應或畫面可能比它更晚。長清單的第一頁兩邊沒有共同的影片
+  for (const n of [5, 20]) for (const late of [1, 6, 12]) for (const slow of [{ render: (draw) => setTimeout(draw, 15) }, { lag: 15 }]) {
+    const p = tube({ n, page: 5, ...slow });
+    p.server.WL = NEW;
+    const newest = Array.from({ length: 5 }, (_, i) => video(n - 1 - i));
+    p.userEdit({ playlistId: 'WL', actions: [{ action: 'ACTION_SET_PLAYLIST_VIDEO_ORDER' }] },
+      { status: 'STATUS_SUCCEEDED', contents: newest.map((d) => ({ playlistVideoRenderer: d })) })
+      .then(() => setTimeout(() => p.show(newest), late));
+    const what = `${n} 部、晚 ${late} 毫秒、${Object.keys(slow)}`;
+    assert.ok((await del(p)).every((id) => ['s0', 's1'].includes(id)), `${what}：${ids(p)}`);
+  }
+});
+
+test('確認排序時每次都有重新載入、但看不到回應內容，最後一步被換成第一部剛好相同的別種排序：不刪', async () => {
+  const orders = [OLDEST, NEWEST, [0, 4, 3, 2, 1]];
+  const p = boot({ chip: null, onSort: (rows) => refill(rows, orders.shift()) });
+  assert.deepEqual(await del(p), []);
+  assert.match(p.status(), UNSURE);
+});
+
+test('長清單（第一頁兩頭沒有共同的影片）：本來就是最舊在前、或從最新換過來，都照常刪', async () => {
+  for (const start of [OLD, NEW]) {
+    const p = tube({ lists: { WL: start }, n: 20, page: 5 });
+    assert.deepEqual(await del(p), ['s0', 's1'], p.status());
+  }
+});
+
+test('換排序的回應裡有幾部沒有顯示在畫面上：順序對得上就算換好，不會因此卡住', async () => {
+  for (const start of [NEW, OLD]) {
+    // 中間那一部不管怎麼排都不顯示
+    const p = tube({ lists: { WL: start }, render: (draw) => { draw(); p.rows.splice(2, 1); p.mutate(); } });
+    p.rows.splice(2, 1);
+    assert.deepEqual(await del(p), ['s0', 's1'], p.status());
   }
 });
