@@ -91,7 +91,7 @@ const newBrowser = () => {
 };
 // 排序的代號（其他專案從真的帳號擷取到的：0 手動、1 最新、2 最舊；後面三個是編的）
 const setOrder = (title) => ({ action: 'ACTION_SET_PLAYLIST_VIDEO_ORDER', playlistVideoOrder: SORT_TITLES.indexOf(title) });
-function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account = 'A||', age = 0, sentAt = 0, loading = false, browse, staleNext, patience = 5 } = {}) {
+function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account = 'A||', age = 0, sentAt = 0, loading = false, browse, staleNext, patience = 5, session = {} } = {}) {
   // loading：頁面還在載入，只跑了 document_start 的腳本；之後呼叫 idle() 才跑其他的
   // age：腳本執行時這一頁已經開了多久（毫秒）；sentAt：開了多久之後才送出頁面請求（前面有轉址）
   // account：這個分頁載入時登入的帳號（ytcfg 的 DATASYNC_ID），之後可以改 page.account；null 是頁面沒有 ytcfg
@@ -176,7 +176,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     location: page.location,
     get ytcfg() { return page.account === null ? undefined : { get: (k) => (k === 'DATASYNC_ID' ? page.account : undefined) }; },
     navigation: { addEventListener(type, fn) { (listeners[type] ??= []).push(fn); } },
-    sessionStorage: {},
+    sessionStorage: session,
     localStorage: browser.localStorage,
     navigator: { locks: browser.locks },
     // 每次 boot 都是剛開的頁面
@@ -2778,4 +2778,28 @@ test('影片沒有 setVideoId（別人的清單，或新版資料）：不刪，
   p.rows.forEach((r) => { delete r.data.setVideoId; });
   assert.deepEqual(await del(p, { oldest: '', kw: 'title' }), []);
   assert.match(p.status(), /^錯誤：.*setVideoId.*沒有刪除任何影片.*不是自己的清單.*新版版面/);
+});
+
+test('重新整理後顯示上次的結果並清掉暫存；切到別的頁面時面板收起來', () => {
+  const session = { wlCleanerMsg: '完成，移除 5 部。' };
+  const p = boot({ session });
+  session.removeItem = (k) => { delete session[k]; };
+  assert.equal(boot({ session }).status(), '完成，移除 5 部。（頁面已重新整理，上方總數為最新）');
+  assert.equal(session.wlCleanerMsg, undefined);
+  p.navigate('?v=v0', '/watch');
+  assert.equal(p.host.removed, true);
+});
+
+test('匯出 CSV：開頭有 BOM 與標題列，公式開頭的標題補單引號', async () => {
+  const p = boot({ n: 2 });
+  p.rows[0].data.title = { simpleText: '=cmd()' };
+  let file;
+  Object.assign(p.ctx, { Blob, URL: Object.assign(function (...a) { return new URL(...a); }, { createObjectURL: (b) => { file = b; return 'blob:x'; }, revokeObjectURL() {} }) });
+  p.set({ kw: 'cmd' });
+  await p.$('csv').onclick();
+  assert.equal(p.status(), '已匯出 1 部');
+  assert.deepEqual([...new Uint8Array(await file.arrayBuffer()).slice(0, 3)], [0xef, 0xbb, 0xbf], '沒有 BOM 的話 Excel 認不得 UTF-8');
+  const lines = (await file.text()).split('\n');
+  assert.equal(lines[0], 'videoId,標題,頻道,秒數,觀看%,資訊,網址');
+  assert.match(lines[1], /^"v0","'=cmd\(\)","ch","60",/);
 });
