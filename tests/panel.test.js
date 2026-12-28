@@ -13,7 +13,21 @@ const srcAt = (start) => scripts.filter((c) => (c.run_at === 'document_start') =
   .map((f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8'));
 
 class El {
-  constructor(tag) { this.tagName = tag; this.children = []; this.style = {}; this.value = ''; }
+  constructor(tag) { this.tagName = tag; this.children = []; this.style = {}; this.value = ''; this.attrs = {}; this.listeners = {}; }
+  setAttribute(n, v) { this.attrs[n] = String(v); }
+  getAttribute(n) { return this.attrs[n] ?? null; }
+  removeAttribute(n) { delete this.attrs[n]; }
+  addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
+  focus() { this.focused = (this.focused ?? 0) + 1; }
+  // 只支援用標籤名稱找
+  querySelector(tag) { return all(this).find((e) => e.tagName === tag) ?? null; }
+  // 只支援 content.js 用到的寫法：標籤、標籤[type=…]，逗號分隔
+  matches(sel) {
+    return sel.split(',').some((part) => {
+      const m = part.trim().match(/^(\w+)(?:\[type=(\w+)\])?$/);
+      return m && this.tagName === m[1] && (!m[2] || this.type === m[2]);
+    });
+  }
   append(...kids) {
     for (const k of kids) {
       this.children.push(k);
@@ -38,6 +52,8 @@ class El {
     return this.inHiddenPage ? this : null;
   }
 }
+
+const all = (root) => root.children.filter((c) => c instanceof El).flatMap((c) => [c, ...all(c)]);
 
 // playlistId 傳 null 是資料裡沒有這個欄位
 const video = (i, playlistId = 'WL') => ({
@@ -200,7 +216,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   const pageClick = () => { for (const fn of listeners.click ?? []) fn({ isTrusted: true, target: body }); };
   // 上一頁／下一頁：瀏覽器先發 navigate（網址還是舊的），再換網址，影片之後才由 YouTube 換掉
   const back = (search) => { for (const fn of listeners.navigate ?? []) fn({ navigationType: 'traverse' }); page.location.search = search; };
-  return { next, back, pageClick, userEdit, waits, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
+  return { host: body.children[0], root, next, back, pageClick, userEdit, waits, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
 }
 
 test('只在播放清單頁掛上面板，面板狀態列是 aria-live', () => {
@@ -222,7 +238,7 @@ test('模擬模式不送出任何移除指令', async () => {
   p.set({ oldest: '3', gap: '0' });
   await p.$('del').onclick();
   assert.equal(p.sent.length, 0);
-  assert.equal(p.status(), '完成，模擬 3 部。');
+  assert.match(p.status(), /^完成，模擬 3 部。/);
   assert.equal(p.page.location.reloaded, 0);
 });
 
@@ -496,7 +512,7 @@ test('以模擬開始，載入途中取消勾選模擬：這次仍是模擬', as
   p.set({ gap: '0', watch: 'unseen' });
   await p.$('del').onclick();
   assert.deepEqual(ids(p), []);
-  assert.equal(p.status(), '完成，模擬 5 部。注意：清單沒有載入完整，結果只含已載入的部分。');
+  assert.match(p.status(), /^完成，模擬 5 部。.*注意：清單沒有載入完整，結果只含已載入的部分。$/);
 });
 
 test('以「刪除前確認」開始，載入途中取消勾選：這次仍要確認', async () => {
@@ -1449,12 +1465,12 @@ test('第一次沒收到結果、重試時登入過期（HTTP 401）：錯誤訊
   p.set({ ...REAL, oldest: '2' });
   await p.$('del').onclick();
   assert.equal(p.sent.length, 2);
-  assert.match(p.status(), /^錯誤：沒有權限修改這份清單（HTTP 401）。已移除 0 部。另有 2 部已送出但沒有收到結果/);
+  assert.match(p.status(), /^錯誤：沒有權限修改這份清單（HTTP 401），已停止。已移除 0 部。另有 2 部已送出但沒有收到結果/);
   // 一開始就沒有權限：伺服器沒有執行，不說結果不明
   const q = boot({ https: [401], reply: () => ({ error: { code: 401 } }) });
   q.set({ ...REAL, oldest: '2' });
   await q.$('del').onclick();
-  assert.equal(q.status(), '錯誤：沒有權限修改這份清單（HTTP 401）。已移除 0 部。');
+  assert.equal(q.status(), '錯誤：沒有權限修改這份清單（HTTP 401），已停止。已移除 0 部。請重新整理頁面看目前的總數，再按一次可以接著刪。');
 });
 
 // ---- 第七輪：回應格式變化、結果不明、排序方向
@@ -1505,7 +1521,7 @@ test('切換排序前第一部還沒有資料、排序指令又沒生效：不�
 });
 
 for (const [name, http, headers, msg] of [
-  ['登入過期', 401, {}, /^錯誤：沒有權限修改這份清單（HTTP 401）。已移除 2 部。$/],
+  ['登入過期', 401, {}, /^錯誤：沒有權限修改這份清單（HTTP 401），已停止。已移除 2 部。請重新整理/],
   ['要求等很久', 429, { 2: { 'retry-after': '7200' } }, /^錯誤：YouTube 要求等 120 分鐘再試，已停止。已移除 2 部。請之後/],
 ]) test(`重試送出後才收到第一次遲到的成功、重試本身卻${name}：錯誤訊息要算進已移除，不能說 0 部`, async () => {
   let late;
@@ -2173,4 +2189,140 @@ test('使用者自己換成最舊在前、標籤和影片都換好了，但舊�
   release();
   await going;
   assert.deepEqual(ids(p), [0, 1, 2, 3, 4, 5, 6, 7].map((i) => `s${i}`), p.status());
+});
+
+// ---- 從 duet/wlc-a11y-ux 收進來的無障礙與操作提示
+test('無障礙：每個欄位都包在有文字的 label 裡、ID 不重複；面板標明中文', () => {
+  const { root } = boot();
+  const labels = all(root).filter((e) => e.tagName === 'label');
+  const controls = all(root).filter((e) => ['input', 'select'].includes(e.tagName));
+  assert.ok(controls.length >= 13);
+  for (const c of controls) {
+    const l = labels.find((x) => all(x).includes(c));
+    assert.ok(l?.children.some((k) => typeof k === 'string' && k.trim()), `${c.id} 沒有可讀的名稱`);
+  }
+  const used = all(root).map((e) => e.id).filter(Boolean);
+  assert.equal(new Set(used).size, used.length, '有重複的 id');
+  assert.equal(root.querySelector('details').lang, 'zh-Hant');
+});
+
+test('無障礙：執行中預覽／匯出／刪除標成停用、停止可用；結束後（含出錯）恢復', async () => {
+  const p = boot({ continuation: true });
+  const off = () => ['prev', 'csv', 'del', 'stop'].filter((id) => p.$(id).getAttribute('aria-disabled') === 'true');
+  assert.deepEqual(off(), ['stop']);
+  p.set({ watch: 'unseen' });
+  const going = p.$('prev').onclick();
+  assert.deepEqual(off(), ['prev', 'csv', 'del']);
+  await going;
+  assert.deepEqual(off(), ['stop']);
+  p.set({ keep: '-5' });
+  await p.$('prev').onclick();
+  assert.deepEqual(off(), ['stop']);
+});
+
+test('無障礙：欄位填錯時那一格標成有誤、說明連到狀態列並取得焦點；改對後標記拿掉', async () => {
+  const p = boot();
+  for (const [id, bad, good] of [['keep', '-5', '2'], ['oldest', '0', '1'], ['shorter', '0', ''], ['size', '0.5', '50'], ['gap', '99999', '0']]) {
+    p.set({ [id]: bad });
+    await p.$('del').onclick();
+    assert.match(p.status(), /^錯誤：「/, id);
+    assert.deepEqual([p.$(id).getAttribute('aria-invalid'), p.$(id).getAttribute('aria-describedby'), p.$(id).focused], ['true', 'st', 1], id);
+    p.set({ [id]: good });
+    await p.$('prev').onclick();
+    assert.deepEqual([p.$(id).getAttribute('aria-invalid'), p.$(id).getAttribute('aria-describedby')], [null, null], id);
+  }
+});
+
+test('無障礙：在欄位裡打字的按鍵不往外傳（免得觸發 YouTube 快捷鍵），按鈕與勾選框上的不攔', () => {
+  const { host, $ } = boot();
+  const stopped = (type, target) => {
+    let hit = false;
+    for (const f of host.listeners[type] ?? []) f({ composedPath: () => [target], stopPropagation: () => { hit = true; } });
+    return hit;
+  };
+  for (const type of ['keydown', 'keypress', 'keyup']) {
+    assert.deepEqual(['kw', 'age', 'watch', 'prev', 'dry'].map((id) => stopped(type, $(id))), [true, true, true, false, false], type);
+  }
+});
+
+test('面板記住收起狀態；localStorage 被封鎖時照預設展開、不出錯', () => {
+  const browser = newBrowser();
+  const details = (p) => p.root.querySelector('details');
+  const toggle = (p, open) => { details(p).open = open; details(p).listeners.toggle.forEach((f) => f({ target: details(p) })); };
+  const p = boot({ browser });
+  assert.equal(details(p).open, true, '第一次是展開的');
+  toggle(p, false);
+  assert.equal(details(boot({ browser })).open, false, '下次打開仍是收起的');
+  toggle(p, true);
+  assert.equal(details(boot({ browser })).open, true);
+  const blocked = newBrowser();
+  const no = () => { throw new Error('封鎖'); };
+  Object.assign(blocked.localStorage, { getItem: no, setItem: no, removeItem: no });
+  const q = boot({ browser: blocked });
+  assert.equal(details(q).open, true);
+  assert.doesNotThrow(() => toggle(q, false));
+});
+
+// WCAG 相對亮度與對比
+const lum = (hex) => {
+  const full = hex.length === 4 ? [...hex.slice(1)].map((c) => c + c).join('') : hex.slice(1);
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+test('無障礙：顏色對比符合 WCAG 2.2 AA（文字 4.5、框線與焦點框 3），窄視窗不超出畫面', () => {
+  const css = boot().root.querySelector('style').textContent;
+  const pick = (re) => { const m = css.match(re); assert.ok(m, `CSS 找不到 ${re}`); return m[1]; };
+  const panel = pick(/\.p \{[^}]*background: (#\w+)/), text = pick(/\.p \{[^}]*[^-]color: (#\w+)/), field = pick(/select \{[^}]*background: (#\w+)/);
+  for (const [what, fg, bg, min] of [
+    ['面板文字', text, panel, 4.5],
+    ['說明與小標', pick(/small \{ color: (#\w+)/), panel, 4.5],
+    ['欄位文字', text, field, 4.5],
+    ['欄位提示字', pick(/::placeholder \{ color: (#\w+)/), field, 4.5],
+    ['按鈕文字', text, pick(/button \{ background: (#\w+)/), 4.5],
+    ['刪除鈕文字', text, pick(/button\.d \{ background: (#\w+)/), 4.5],
+    ['欄位框線', pick(/border: 1px solid (#\w+)/), panel, 3],
+    ['焦點框', pick(/:focus-visible \{ outline: 2px solid (#\w+)/), panel, 3],
+    ['錯誤欄位框線', pick(/\[aria-invalid=true\] \{ border-color: (#\w+)/), panel, 3],
+  ]) {
+    const c = contrast(fg, bg);
+    assert.ok(c >= min, `${what} ${fg} / ${bg} = ${c.toFixed(2)}，要 ≥ ${min}`);
+  }
+  assert.match(css, /width: min\(320px, calc\(100vw - 32px\)\)/);
+});
+
+test('模擬刪除的結果會說沒有真的刪、要怎麼真的刪；真的刪完不說', async () => {
+  const p = boot();
+  p.set({ oldest: '2', gap: '0' });
+  await p.$('del').onclick();
+  assert.match(p.status(), /^完成，模擬 2 部。沒有實際刪除；要真的刪除，請取消勾選「模擬（不實際刪除）」再按一次。$/);
+  p.set(REAL);
+  await p.$('del').onclick();
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 2 部。');
+});
+
+test('真的換了排序時，結果會說這個設定留在 YouTube 上；本來就是最舊在前就不說', async () => {
+  const p = boot({ sortIdx: 1, onSort: sorter() });
+  refill(p.rows, NEWEST);
+  p.set({ oldest: '2' });
+  await p.$('prev').onclick();
+  assert.match(p.status(), /符合 2 部.*清單排序已切成「新增日期（最舊）」/s);
+  await p.$('prev').onclick();
+  assert.doesNotMatch(p.status(), /清單排序已切成/);
+});
+
+test('YouTube 拒絕這批（HTTP 400、404 等）：重試也不會成功，馬上停下並說怎麼接著刪；408、5xx 照舊重試', async () => {
+  for (const http of [400, 404]) {
+    const p = boot({ https: [http], reply: () => ({ error: { code: http } }), fast: true });
+    p.set({ ...REAL, oldest: '2' });
+    await p.$('del').onclick();
+    assert.equal(p.sent.length, 1, String(http));
+    assert.match(p.status(), new RegExp(`^錯誤：YouTube 拒絕了刪除請求（HTTP ${http}）.*已移除 0 部.*重新整理頁面`), String(http));
+  }
+  for (const http of [408, 503]) {
+    const p = boot({ https: [http], reply: (ep, k) => (k === 1 ? { error: { code: http } } : { status: 'STATUS_SUCCEEDED' }), fast: true });
+    p.set({ ...REAL, oldest: '2' });
+    await p.$('del').onclick();
+    assert.equal(p.sent.length, 2, String(http));
+  }
 });

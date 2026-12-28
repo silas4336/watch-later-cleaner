@@ -329,8 +329,11 @@
     const shared = from.filter((id) => at.has(id)).map((id) => at.get(id));
     return from[0] !== to[0] && (shared.length < 2 ? !b1 && !b2 : shared.some((x, i) => i > 0 && x < shared[i - 1]));
   };
+  // resorted：這次真的把使用者的排序換掉了。這個設定會留在 YouTube 上，要在結果裡說
+  let resorted = false;
   // 回傳確認過是「最舊在前」的順序；空清單或影片還沒顯示時是空陣列（沒有東西可以確認）
   async function sortOldestFirst(say) {
+    resorted = false;
     // 有清單還在載入時分不出是哪個排序的（使用者可能剛換過）：不信現在的畫面，等它回來後重新切一次
     if (!loadingLists.size && knownOldest()) return order();
     const before = snap();
@@ -340,8 +343,9 @@
     assertOwned(items());
     say('切換排序為「新增日期（最舊）」…');
     await applySort(OLDEST);
+    resorted = reordered(before, snap());
     // 影片元件先出現、資料晚一點才填進來時，有資料的可能暫時只有一部，不能當成「只有一部的清單」而跳過確認
-    if (!reordered(before, snap()) && ($$(ITEM).length > 1 || more())) {
+    if (!resorted && ($$(ITEM).length > 1 || more())) {
       // 順序沒變：可能本來就是最舊在前，也可能指令沒生效。切到「最新」再切回來，順序有跟著變才算數
       say('確認排序方向…');
       const unsure = '無法確認清單是不是「最舊在前」，沒有刪除任何影片。請在 YouTube 把排序改成「新增日期（最舊）」、重新整理頁面後再試';
@@ -437,33 +441,35 @@
 
   // 面板數字欄位的檢查：留白是不限；負數、小數筆數、打錯的字一律擋下並指出欄位。
   // 以前這些會被當成「不限」或反過來全選（「保留最新 -5 部」會選中整份清單），每批 0.5 部還會讓迴圈卡死
-  const number = (raw, label, integer = false) => {
+  // 錯誤帶著欄位 ID（field），面板才能把那一格標成有誤並把焦點移過去
+  const fieldError = (field, message) => Object.assign(new Error(message), { field });
+  const number = (raw, label, integer, field) => {
     const s = String(raw ?? '').trim();
     if (s === '') return 0;
     const n = Number(s);
     if (!Number.isFinite(n) || n < 0 || (integer && !Number.isInteger(n))) {
-      throw new Error(`「${label}」要填 0 以上的${integer ? '整數' : '數字'}，或留白`);
+      throw fieldError(field, `「${label}」要填 0 以上的${integer ? '整數' : '數字'}，或留白`);
     }
     return n;
   };
   // 「刪除最舊 0 部」「長度小於 0 分鐘」照字面是一部都不選。當成不限的話，搭配其他條件時反而會選到更多，所以要求留白
-  const limit = (raw, label, integer) => {
-    const n = number(raw, label, integer);
-    if (n === 0 && String(raw ?? '').trim() !== '') throw new Error(`「${label}」填 0 不會選到任何影片；不限制的話請留白`);
+  const limit = (raw, label, integer, field) => {
+    const n = number(raw, label, integer, field);
+    if (n === 0 && String(raw ?? '').trim() !== '') throw fieldError(field, `「${label}」填 0 不會選到任何影片；不限制的話請留白`);
     return n;
   };
   // 先 NFKC 再切：全形逗號「，」與頓號「、」也當分隔
   const keywords = (raw) => fold(raw).split(/[,、]/).map((s) => s.trim()).filter(Boolean);
   const parseFilters = (v) => {
     const watch = String(v.watch ?? 'any');
-    if (!Object.hasOwn(WATCH, watch)) throw new Error('「觀看狀態」的選項不正確');
+    if (!Object.hasOwn(WATCH, watch)) throw fieldError('watch', '「觀看狀態」的選項不正確');
     return {
-      oldest: limit(v.oldest, '刪除最舊 N 部', true),
-      keep: number(v.keep, '保留最新 N 部', true),
+      oldest: limit(v.oldest, '刪除最舊 N 部', true, 'oldest'),
+      keep: number(v.keep, '保留最新 N 部', true, 'keep'),
       watch,
-      age: number(v.age, '發布超過 N 天'),
-      shorter: limit(v.shorter, '長度小於 N 分鐘'),
-      longer: number(v.longer, '長度大於 N 分鐘'),
+      age: number(v.age, '發布超過 N 天', false, 'age'),
+      shorter: limit(v.shorter, '長度小於 N 分鐘', false, 'shorter'),
+      longer: number(v.longer, '長度大於 N 分鐘', false, 'longer'),
       kw: keywords(v.kw),
       nokw: keywords(v.nokw),
       unplayable: v.unplayable === true,
@@ -473,9 +479,9 @@
   // （沒有上限時，超過 2^31-1 毫秒的 setTimeout 會溢位成立刻觸發，等於 0 秒連發）
   const MAX_GAP = 3600;
   const runSettings = (v) => {
-    const gap = String(v.gap ?? '').trim() === '' ? 3 : number(v.gap, '每批間隔（秒）');
-    if (gap > MAX_GAP) throw new Error(`「每批間隔（秒）」最多 ${MAX_GAP} 秒`);
-    return { size: Math.min(number(v.size, '每批刪幾部', true) || 100, 200), gapMs: gap * 1000 };
+    const gap = String(v.gap ?? '').trim() === '' ? 3 : number(v.gap, '每批間隔（秒）', false, 'gap');
+    if (gap > MAX_GAP) throw fieldError('gap', `「每批間隔（秒）」最多 ${MAX_GAP} 秒`);
+    return { size: Math.min(number(v.size, '每批刪幾部', true, 'size') || 100, 200), gapMs: gap * 1000 };
   };
   // 匯出 CSV：標題、頻道是上傳者取的，開頭是 = + - @ 的儲存格會被試算表當公式執行，前面補 ' 當成文字
   const csvCell = (s) => `"${String(s ?? '').replace(/^[=+@\t\r-]/, "'$&").replace(/"/g, '""')}"`;
@@ -499,19 +505,27 @@
   const check = (label, id, checked) => row(label, h('input', { id, type: 'checkbox', checked }));
   const dropdown = (label, id, opts) => row(label, h('select', { id }, ...opts.map(([value, t]) => h('option', { value, textContent: t }))));
 
+  // 面板收合狀態記在 YouTube 網域的 localStorage；瀏覽器封鎖儲存時照預設展開
+  const OPEN_KEY = 'wlCleaner:open';
+  const wasOpen = () => { try { return localStorage.getItem(OPEN_KEY) !== '0'; } catch { return true; } };
   const host = h('div');
   const root = host.attachShadow({ mode: 'open' });
   root.append(
     h('style', { textContent: `
       :host { all: initial }
-      .p { position: fixed; right: 16px; bottom: 16px; z-index: 99999; width: 320px; max-height: 85vh; overflow: auto;
+      .p { position: fixed; right: 16px; bottom: 16px; z-index: 99999; width: min(320px, calc(100vw - 32px)); box-sizing: border-box;
+           max-height: 85vh; overflow: auto; color-scheme: dark;
            background: #212121; color: #eee; font: 13px/1.5 sans-serif; border-radius: 12px; padding: 10px 14px; box-shadow: 0 4px 24px #0008 }
       summary { cursor: pointer; font-weight: 600 } h4 { margin: 8px 0 2px; font-size: 12px; color: #aaa; font-weight: 600 }
       label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 4px 0 }
-      input[type=text], input[type=number], select { width: 130px; background: #121212; color: #eee; border: 1px solid #555; border-radius: 6px; padding: 3px 6px }
+      input[type=text], input[type=number], select { width: 130px; background: #121212; color: #eee; border: 1px solid #8a8a8a; border-radius: 6px; padding: 3px 6px }
+      select { width: auto; min-width: 130px; max-width: 60% } ::placeholder { color: #9e9e9e }
+      [aria-invalid=true] { border-color: #ff8a80; outline: 1px solid #ff8a80 }
       button { background: #3a3a3a; color: #eee; border: 0; border-radius: 6px; padding: 5px 10px; cursor: pointer; margin: 6px 4px 0 0 }
-      button.d { background: #c0392b } small { color: #aaa } #st { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere }` }),
-    h('details', { className: 'p', open: true },
+      button.d { background: #c0392b } button[aria-disabled=true] { opacity: .5; cursor: not-allowed }
+      :focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px }
+      small { color: #aaa } #st { margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere }` }),
+    h('details', { className: 'p', open: wasOpen(), lang: 'zh-Hant' },
       h('summary', { textContent: '稍後觀看清理' }),
       h('h4', { textContent: '依加入順序' }),
       num('刪除最舊 N 部', 'oldest'),
@@ -536,7 +550,32 @@
       h('button', { id: 'stop', textContent: '停止' }),
       h('div', { id: 'st', role: 'status', ariaLive: 'polite' })));
   const $ = (id) => root.getElementById(id);
+  root.querySelector('details').addEventListener('toggle', (e) => {
+    try { localStorage.setItem(OPEN_KEY, e.target.open ? '1' : '0'); } catch (err) { console.warn('[WL cleaner] 無法記住面板收合狀態', err); }
+  });
   const say = (s) => ($('st').textContent = s);
+  // 執行中用 aria-disabled 而不是 disabled：disabled 會把焦點從剛按的按鈕踢走，鍵盤使用者得從頁首重新找回面板
+  const setBusy = (b) => {
+    busy = b;
+    ['prev', 'csv', 'del'].forEach((id) => $(id).setAttribute('aria-disabled', String(b)));
+    $('stop').setAttribute('aria-disabled', String(!b));
+  };
+  setBusy(false);
+  // 有錯的欄位標成 aria-invalid、說明連到狀態列，並把焦點移過去（WCAG 3.3.1）；不給 ID 就只清掉之前的標記
+  const markInvalid = (id) => {
+    ['oldest', 'keep', 'watch', 'age', 'shorter', 'longer', 'size', 'gap'].forEach((f) => ['aria-invalid', 'aria-describedby'].forEach((a) => $(f).removeAttribute(a)));
+    if (!id) return;
+    $(id).setAttribute('aria-invalid', 'true');
+    $(id).setAttribute('aria-describedby', 'st');
+    $(id).focus();
+  };
+  // 面板在 shadow DOM 裡，按鍵傳到 YouTube 時目標會變成面板外框，分不出是在欄位裡打字，全頁快捷鍵（例如 / 跳到搜尋框）可能會被觸發：
+  // 從欄位出來的按鍵不往外傳
+  for (const type of ['keydown', 'keypress', 'keyup']) {
+    host.addEventListener(type, (e) => {
+      if (e.composedPath()[0].matches?.('input[type=text], input[type=number], select')) e.stopPropagation();
+    });
+  }
   // 數字欄位打了不是數字的字（例如 1e）時 value 是空字串，要看 badInput 才分得出來，不能當成留白
   const val = (id) => ($(id).validity?.badInput ? 'NaN' : $(id).value);
 
@@ -642,7 +681,8 @@
     ];
     const partial = notes.length ? '注意：' + notes.join('；') : '';
     const watchedN = hit.filter((e) => info(e.data).watched > 0).length;
-    say(`已載入 ${all.length} 部${onlyOldest ? '（只載入需要的部分）' : ''}，符合 ${hit.length} 部（紅框），其中有看過 ${watchedN} 部${partial && '。' + partial}`);
+    say(`已載入 ${all.length} 部${onlyOldest ? '（只載入需要的部分）' : ''}，符合 ${hit.length} 部（紅框），其中有看過 ${watchedN} 部${partial && '。' + partial}`
+      + (ordered && resorted ? '\n清單排序已切成「新增日期（最舊）」，這個設定會留在 YouTube 上，之後可以自己改回來。' : ''));
     return { hit, ordered, partial };
   }
 
@@ -663,15 +703,16 @@
 
   const run = (fn) => async () => {
     if (busy) return say('上一個動作還在進行，請等它結束或先按「停止」');
-    busy = true; stop = false; runList = listId();
+    setBusy(true); stop = false; runList = listId();
+    markInvalid(null);
     try {
       // 同一份清單同時只讓一個分頁操作（預覽也會換排序、載入清單）。用 Web Locks：分頁關掉或當掉時瀏覽器會自己放開
       await navigator.locks.request(`wlCleaner:${runList}`, { ifAvailable: true }, async (lock) => {
         if (!lock) throw new Error('另一個分頁正在處理這份清單，請等它結束再操作');
         await fn();
       });
-    } catch (e) { say('錯誤：' + e.message); console.error('[WL cleaner]', e); }
-    busy = false;
+    } catch (e) { say('錯誤：' + e.message); console.error('[WL cleaner]', e); markInvalid(e.field); }
+    setBusy(false);
   };
 
   $('prev').onclick = run(() => select(filters()));
@@ -697,6 +738,7 @@
     say(`已匯出 ${hit.length} 部${partial && '。' + partial}`);
   });
 
+  const AGAIN = '請重新整理頁面看目前的總數，再按一次可以接著刪。';
   $('del').onclick = run(async () => {
     // 先檢查每批筆數與間隔，免得載入整份清單後才發現填錯
     const { size, gapMs } = runSettings({ size: val('size'), gap: val('gap') });
@@ -754,8 +796,8 @@
       if (!res.status) markDirty(pid);
       else if (res.status !== 'STATUS_SUCCEEDED') noteFailed(pid);
       // 沒有結果的那次之後，重試得到明確的失敗也不能證明那次沒刪到（影片已經不在時，重試本來就會失敗），要成功才算有結果
-      // 沒有權限（401／403）或被限速（429）是伺服器沒有執行，不算結果不明；但更早那次沒收到結果的仍然要說
-      const denied = res.http === 401 || res.http === 403;
+      // 被拒絕（4xx，例如沒有權限、請求格式不對）或被限速（429）是伺服器沒有執行，不算結果不明；但更早那次沒收到結果的仍然要說
+      const denied = res.http >= 400 && res.http < 500 && res.http !== 408 && res.http !== 429;
       if (!res.status && !denied && res.http !== 429) unknown = left;
       else if (res.status === 'STATUS_SUCCEEDED') unknown = [];
       if (res.unsure) {
@@ -776,12 +818,13 @@
         retry = 0;
         say(`已移除 ${done} / ${hit.length}`);
       } else if (denied) {
-        // 沒有權限（不是自己的清單或登出了），重試也不會成功
-        throw new Error(`沒有權限修改這份清單（HTTP ${res.http}）。已移除 ${removed()} 部。${lostNote()}`);
+        // 不是自己的清單、登出了、或 YouTube 不收這種請求：重試也不會成功
+        const why = res.http === 401 || res.http === 403 ? '沒有權限修改這份清單' : 'YouTube 拒絕了刪除請求';
+        throw new Error(`${why}（HTTP ${res.http}），已停止。已移除 ${removed()} 部。${lostNote()}${AGAIN}`);
       } else {
         // 退避後重試同一批，太久就放棄
         const next = backoff(retry);
-        if (next === null) throw new Error(`連續失敗，已停止。已移除 ${removed()} 部。${lostNote()}最後回應：${JSON.stringify(res)}`);
+        if (next === null) throw new Error(`連續失敗，已停止。已移除 ${removed()} 部。${lostNote()}${AGAIN}最後回應：${JSON.stringify(res)}`);
         retry = next;
         if (res.http === 429) pace = Math.max(pace, Math.min(Math.max(pace * 2, 10000), 60000));
         // YouTube 要求等更久就照它的；要等超過一小時就不掛著等
@@ -794,6 +837,8 @@
       if (i < hit.length && !stop) await pause(delay);
     }
     const msg = `${stop ? '已停止' : '完成'}，${dry ? '模擬' : '移除'} ${removed()} 部。`
+      // 預設是模擬，第一次用很容易以為已經刪了
+      + (dry ? '沒有實際刪除；要真的刪除，請取消勾選「模擬（不實際刪除）」再按一次。' : '')
       + lostNote()
       // 關掉確認框時，載入不完整的提醒會被刪除進度蓋掉，結果裡要再說一次
       + (picked.partial ? picked.partial + '。' : '');
