@@ -46,8 +46,9 @@ class El {
   }
   remove() { this.removed = true; }
   click() { this.clicked = true; }
-  // 只支援「在不在隱藏的舊頁面裡」這一種查詢
+  // 只支援「在不在隱藏的舊頁面裡」和「在不在舊版的影片元件裡」
   closest(sel) {
+    if (sel === 'ytd-playlist-video-renderer') return this.inRow ?? null;
     assert.equal(sel, 'ytd-page-manager > [hidden]');
     return this.inHiddenPage ? this : null;
   }
@@ -125,6 +126,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   const body = new El('body');
   const chips = [chip].flat().filter(Boolean).map((t) => Object.assign(new El('chip-view-model'), { textContent: t }));
   const sort = { data: { subMenuItems: sortTitles.map((title, i) => ({ title, selected: i === sortIdx, serviceEndpoint: { sortTo: i, playlistEditEndpoint: { playlistId: 'WL', actions: [setOrder(title)] } } })) }, closest: () => null };
+  const sorts = [sort], links = [];
   const next = { data: { continuationEndpoint: { loadMore: true } }, closest: () => null };
   const page = {
     location: { search: '?list=WL', pathname: '/playlist', reloaded: 0, reload() { this.reloaded++; } },
@@ -158,7 +160,10 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     },
     querySelectorAll(sel) {
       if (sel === 'ytd-playlist-video-renderer') return rows.filter((r) => !r.removed);
-      if (sel === 'yt-sort-filter-sub-menu-renderer') return [sort];
+      if (sel === 'yt-sort-filter-sub-menu-renderer') return sorts;
+      // 影片連結；lockup 是在新版元件 yt-lockup-view-model 裡的
+      if (sel === 'ytd-browse a[href*="index="]') return links.filter((a) => a.href.includes('index='));
+      if (sel === 'ytd-browse yt-lockup-view-model a[href*="index="]') return links.filter((a) => a.lockup && a.href.includes('index='));
       if (sel === 'chip-bar-view-model chip-view-model') return chips;
       if (sel === 'ytd-continuation-item-renderer') return (typeof continuation === 'function' ? continuation() : continuation) ? [next] : [];
       return [];
@@ -178,7 +183,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     performance: { now: ((t0) => () => performance.now() - t0 + age)(performance.now()), getEntriesByType: () => [{ requestStart: sentAt, fetchStart: sentAt }] },
     confirm: () => true,
     console,
-    URLSearchParams,
+    URL, URLSearchParams,
     Request, Response, ReadableStream, DecompressionStream,
     // 長的等待縮短：edit 逾時 60 秒變 100 毫秒（回應都在這之前到才算準時），其他（載入逾時 30 秒等）變幾毫秒；退避 5 秒照真的等，才測得出停止有沒有立刻醒來；fast 連退避也縮短（隨機情境用）
     // 4 秒是換排序後「YouTube 有沒有理會」的等待，也要縮短；patience 是縮短成幾毫秒，假伺服器的回應比較慢時調大
@@ -219,7 +224,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   const pageClick = () => { for (const fn of listeners.click ?? []) fn({ isTrusted: true, target: body }); };
   // 上一頁／下一頁：瀏覽器先發 navigate（網址還是舊的），再換網址，影片之後才由 YouTube 換掉
   const back = (search) => { for (const fn of listeners.navigate ?? []) fn({ navigationType: 'traverse' }); page.location.search = search; };
-  return { host: body.children[0], root, mutate, next, back, pageClick, userEdit, waits, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
+  return { host: body.children[0], root, sorts, links, mutate, next, back, pageClick, userEdit, waits, seenByServer, fetchErrors, $, set, sent, rows, chips, page, ctx, navigate, status: () => $('st').textContent };
 }
 
 test('只在播放清單頁掛上面板，面板狀態列是 aria-live', () => {
@@ -2697,4 +2702,80 @@ test('帳號代號只差結尾的 ||（「A」和「A||」是同一個帳號）�
   const brand = boot({ account: 'A||', reply: () => from('C||A') });
   assert.deepEqual(await del(brand, { oldest: '4', size: '2' }), ['s0', 's1'], '第一批的回應就說是別的頻道，之後不再送');
   assert.match(brand.status(), /^錯誤：YouTube 的回應顯示瀏覽器已經換過帳號或頻道/);
+});
+
+// ---- YouTube 新版版面。依據（別的專案從真的頁面擷取到的）：新版的影片列是 yt-lockup-view-model，連結帶著清單 ID 與 index=，
+// 沒有 setVideoId；清單下方「推薦的播放清單」也用同一個元件，但連結沒有 index=。一部影片有縮圖、標題兩個連結
+const link = (href, o = {}) => Object.assign(new El('a'), { href: `https://www.youtube.com${href}`, lockup: true, ...o });
+const lockups = (from, to, list = 'WL', o) => Array.from({ length: to - from }, (_, k) => from + k)
+  .flatMap((i) => [link(`/watch?v=v${i}&list=${list}&index=${i + 1}`, o), link(`/watch?v=v${i}&list=${list}&index=${i + 1}&pp=x`, o)]);
+
+test('新版版面：整份清單都讀不到時直接說明是新版版面，不送排序、不刪，也不說成空清單或「不是可編輯的播放清單」', async () => {
+  for (const menu of [true, false]) for (const lockup of [true, false]) {
+    const log = [];
+    const p = boot({ n: 0, chip: null, onSort: sorter(log) });
+    if (!menu) p.sorts.length = 0;
+    p.links.push(...lockups(0, 3, 'WL', { lockup }));
+    for (const f of [{ oldest: '2' }, { oldest: '', kw: 'title' }]) {
+      p.set({ ...REAL, ...f });
+      await p.$('del').onclick();
+      assert.match(p.status(), /^錯誤：.*新版版面.*沒有刪除任何影片/);
+    }
+    assert.deepEqual([ids(p), log], [[], []]);
+  }
+});
+
+test('新版版面：舊版與新版的影片混在一起，「最舊」「保留最新」算不準就不刪；其他條件照常，並說有幾部沒檢查到', async () => {
+  const p = boot();
+  p.links.push(...lockups(5, 8));
+  for (const f of [{ oldest: '2' }, { oldest: '', keep: '2' }]) {
+    p.set({ ...REAL, ...f });
+    await p.$('del').onclick();
+    assert.deepEqual(ids(p), []);
+    assert.match(p.status(), /^錯誤：清單裡有 3 部是 YouTube 新版版面的影片.*沒有刪除任何影片/);
+  }
+  p.set({ keep: '', kw: 'title 1' });
+  await p.$('del').onclick();
+  assert.deepEqual(ids(p), ['s1']);
+  assert.match(p.ctx.sessionStorage.wlCleanerMsg, /注意：有 3 部是 YouTube 新版版面的影片，讀不到，沒有檢查到/);
+});
+
+test('新版版面：推薦的播放清單卡片、別份清單的連結、舊版影片自己的連結、隱藏舊頁面裡的都不算', async () => {
+  const p = boot();
+  p.links.push(link('/watch?v=v9&list=PLREC&pp=x'), ...lockups(0, 3, 'PLREC'), ...lockups(0, 3, 'WL', { inHiddenPage: true }),
+    ...lockups(0, 5, 'WL', { lockup: false, inRow: p.rows[0] }), link('/watch?v=v0&list=WL&index=1', { lockup: false }));
+  assert.deepEqual(await del(p), ['s0', 's1'], p.status());
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 2 部。');
+  // 影片還沒顯示、只有上方「全部播放」的連結：不能說成新版版面
+  const q = boot({ n: 0 });
+  q.links.push(link('/watch?v=v0&list=WL&index=1', { lockup: false }));
+  assert.deepEqual(await del(q), []);
+  assert.match(q.status(), /符合 0 部.*畫面上沒有影片/);
+});
+
+test('讀不到排序選單、但影片資料還在：「最舊」「保留最新」說明原因，其他條件照常能用', async () => {
+  const p = boot();
+  p.sorts.length = 0;
+  assert.deepEqual(await del(p), []);
+  assert.match(p.status(), /^錯誤：讀不到 YouTube 的排序選單.*沒有刪除任何影片.*其他條件/);
+  assert.deepEqual(await del(p, { oldest: '', kw: 'title 1' }), ['s1'], p.status());
+  // 真的不是清單頁的內容
+  const q = boot({ n: 0 });
+  q.sorts.length = 0;
+  assert.deepEqual(await del(q), []);
+  assert.equal(q.status(), '錯誤：這頁不是可編輯的播放清單');
+});
+
+test('頁面上有不只一個排序選單元件、第一個是空的：用有內容的那個', async () => {
+  const p = boot({ sortIdx: 1, onSort: sorter() });
+  refill(p.rows, NEWEST);
+  p.sorts.unshift({ data: undefined, closest: () => null }, { data: { subMenuItems: [] }, closest: () => null });
+  assert.deepEqual(await del(p), ['s0', 's1'], p.status());
+});
+
+test('影片沒有 setVideoId（別人的清單，或新版資料）：不刪，並說是哪一種可能', async () => {
+  const p = boot();
+  p.rows.forEach((r) => { delete r.data.setVideoId; });
+  assert.deepEqual(await del(p, { oldest: '', kw: 'title' }), []);
+  assert.match(p.status(), /^錯誤：.*setVideoId.*沒有刪除任何影片.*不是自己的清單.*新版版面/);
 });

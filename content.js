@@ -9,6 +9,12 @@
   // YouTube 換頁後舊頁面還留在 DOM 裡（外層加 hidden），只看目前這一頁，否則別份清單的影片會混進來一起算
   const $$ = (s) => [...document.querySelectorAll(s)].filter((e) => !e.closest('ytd-page-manager > [hidden]'));
   const items = () => $$(ITEM).filter((e) => e.data?.videoId);
+  // YouTube 新版版面的影片：讀不到裡面的資料，只看得出有幾部。連結帶著這份清單的 ID 和 index=；
+  // 下方「推薦的播放清單」用同一個元件但沒有 index=，不算。一部影片有好幾個連結，用 index 去重
+  const LOCKUP = 'yt-lockup-view-model';
+  const linked = (sel) => new Set($$(sel).filter((a) => !a.closest(ITEM)).map((a) => new URL(a.href, location.href).searchParams)
+    .filter((q) => q.get('list') === listId()).map((q) => q.get('index'))).size;
+  const newRows = () => linked(`ytd-browse ${LOCKUP} a[href*="index="]`);
   const app = () => document.querySelector('ytd-app');
   const listId = () => new URLSearchParams(location.search).get('list');
   // dirtyLists：刪過（或可能刪過）影片的清單 ID。刪過之後「載入下一頁」仍用刪除前的位置，會跳過影片，必須重新整理才能再選
@@ -280,7 +286,7 @@
   const NEWEST = new RegExp(`^${ADDED}\\((最新|最近|新しい順|newest)\\)$`);
   // 全形括號、空白、大小寫的差別不算（fold 會做 NFKC 與小寫）
   const titleIs = (re, title) => re.test(fold(title).replace(/\s/g, ''));
-  const sortItems = () => $$('yt-sort-filter-sub-menu-renderer')[0]?.data?.subMenuItems ?? [];
+  const sortItems = () => $$('yt-sort-filter-sub-menu-renderer').map((e) => e.data?.subMenuItems).find((a) => a?.length) ?? [];
   const order = () => items().map((e) => e.data.setVideoId);
   // 元件已經在畫面上、資料還沒填進來
   const hasBlank = () => $$(ITEM).length > items().length;
@@ -700,9 +706,16 @@
       throw new Error('這個分頁打開之後，這份清單被修改過，畫面上的影片可能是舊的。請重新整理頁面再操作');
     }
     if (!app()?.resolveCommand) throw new Error('找不到 YouTube 頁面元件，請重新整理後再試');
-    if (!sortItems().length) throw new Error('這頁不是可編輯的播放清單');
+    // 一部都讀不到、卻有這份清單的影片連結：換了版面。元件名稱以後可能再變，所以不限定是哪一種；只有一個的話可能是上方「全部播放」的連結
+    if (!items().length && (newRows() || linked('ytd-browse a[href*="index="]') > 1)) {
+      throw new Error('這份清單用的是 YouTube 新版版面，這個擴充功能還讀不到裡面的影片，沒有刪除任何影片。重新整理後還是這樣的話，要等擴充功能更新，請先在 YouTube 上手動移除');
+    }
     // 只有這兩個條件看順序；其他條件不必動使用者的排序設定，認不得排序選項的介面語言也能用
     const ordered = Boolean(f.oldest || f.keep);
+    if (!sortItems().length) {
+      if (!items().length) throw new Error('這頁不是可編輯的播放清單');
+      if (ordered) throw new Error('讀不到 YouTube 的排序選單（不是自己的清單，或 YouTube 改版了），沒有刪除任何影片。「刪除最舊」「保留最新」要靠它，其他條件不受影響');
+    }
     // 開頭那幾部的資料晚一點才填進來時，下面記的順序會少了它們，之後就會誤報「順序變了」
     await filled();
     // 等的時候按了停止或離開清單：不能再去動使用者的排序
@@ -728,7 +741,14 @@
       return !id || (!seen.has(id) && seen.add(id));
     });
     const all = nodes.filter((e) => e.data?.videoId);
-    if (all.some((e) => !e.data.setVideoId)) throw new Error('這個帳號的清單版面沒有 setVideoId，無法批次移除');
+    if (all.some((e) => !e.data.setVideoId)) {
+      throw new Error('影片資料裡沒有 setVideoId（批次移除要用的代號），沒有刪除任何影片。可能不是自己的清單，或 YouTube 換成了新版版面');
+    }
+    // 讀不到的影片可能就是最舊或最新的那幾部，位置算不準
+    const unread = newRows();
+    if (ordered && unread) {
+      throw new Error(`清單裡有 ${unread} 部是 YouTube 新版版面的影片，這個擴充功能讀不到，算不準哪些最舊、哪些最新，沒有刪除任何影片。其他條件不受影響`);
+    }
     // 換頁時網址先變、影片後換。setVideoId 在不同清單之間會重複，拿舊清單的 ID 去刪新清單可能刪到別的影片
     assertOwned(all);
     // 載入要好幾分鐘，途中使用者可能換排序；開頭那一段順序變了就不能再當成「最舊在前」
@@ -753,6 +773,8 @@
       ...(unconfirmed ? ['現在無法確認 YouTube 帳號，不能刪除，影片也可能不是目前帳號的'] : []),
       ...(complete ? [] : ['清單沒有載入完整，結果只含已載入的部分']),
       ...(blank ? [`有 ${blank} 部影片還沒有資料，沒有檢查到`] : []),
+      ...(unread ? [`有 ${unread} 部是 YouTube 新版版面的影片，讀不到，沒有檢查到`] : []),
+      ...(all.length ? [] : ['畫面上沒有影片：清單是空的，或還沒載入完']),
       ...(undated ? [`有 ${undated} 部讀不出發布時間，沒有選（只支援中文、英文、日文介面）`] : []),
     ];
     const partial = notes.length ? '注意：' + notes.join('；') : '';
