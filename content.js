@@ -64,7 +64,7 @@
   // 這一頁照送的話，移除的可能是新帳號的影片。每一頁載入時記下帳號，最晚向 YouTube 要的那一頁和自己不同就要重新整理。
   // 確認不了的（這一頁或最後載入的那一頁讀不到帳號、localStorage 不能用）一律不送出刪除；預覽、模擬、匯出不會改到清單，照常能用
   // 讀寫記號在 account.js（document_start 就執行）
-  const { account, readMark, claim } = window.__wlAccount;
+  const { account, tidy, readMark, claim } = window.__wlAccount;
   let bornAccount = account();
   claim(bornAccount);
   // 載入當下 ytcfg 還沒準備好的話，讀得到時再補記，不必叫使用者重新整理
@@ -78,8 +78,8 @@
   // YouTube 的回應會附上實際處理的帳號，和這一頁不同就是換過了；沒有附的不能證明什麼，照記號判斷
   let servedOther = false;
   const noteServed = (j) => {
-    const id = j?.responseContext?.mainAppWebResponseContext?.datasyncId;
-    if (bornAccount && typeof id === 'string' && /[^|\s]/.test(id) && id !== bornAccount) servedOther = true;
+    const id = tidy(j?.responseContext?.mainAppWebResponseContext?.datasyncId);
+    if (bornAccount && id && id !== bornAccount) servedOther = true;
   };
   // 可以確定沒換過帳號時是 null；changed 是確定換過，否則是確認不了
   const accountProblem = () => {

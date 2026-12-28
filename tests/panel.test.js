@@ -2683,3 +2683,18 @@ test('換排序後影片一部一部出現：等大半都在了才算換好，�
   } });
   assert.deepEqual(await del(p), ['s0', 's1'], p.status());
 });
+
+test('帳號代號只差結尾的 ||（「A」和「A||」是同一個帳號）：不能當成換過帳號；品牌帳號（「頻道||A」）是另一份稍後觀看，照樣停下', async () => {
+  const from = (id) => ({ status: 'STATUS_SUCCEEDED', responseContext: { mainAppWebResponseContext: { datasyncId: id } } });
+  const p = boot({ account: 'A||', reply: () => from('A') });
+  assert.deepEqual(await del(p, { oldest: '4', size: '2' }), ['s0', 's1', 's2', 's3'], p.status());
+  assert.equal(p.ctx.sessionStorage.wlCleanerMsg, '完成，移除 4 部。');
+  // 兩個分頁讀到的寫法不同
+  const browser = newBrowser();
+  const old = boot({ browser, account: 'A' });
+  boot({ browser, account: 'A||' });
+  assert.deepEqual(await del(old), ['s0', 's1'], old.status());
+  const brand = boot({ account: 'A||', reply: () => from('C||A') });
+  assert.deepEqual(await del(brand, { oldest: '4', size: '2' }), ['s0', 's1'], '第一批的回應就說是別的頻道，之後不再送');
+  assert.match(brand.status(), /^錯誤：YouTube 的回應顯示瀏覽器已經換過帳號或頻道/);
+});

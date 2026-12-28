@@ -4,11 +4,10 @@
 (() => {
   if (window.__wlAccount) return;
   const KEY = 'wlCleaner:account';
+  // 代號是「使用者||」，切換到品牌帳號時是「頻道||使用者」。結尾的 || 有時沒有，去掉再比，免得同一個帳號被當成換過
+  const tidy = (id) => (typeof id === 'string' && /[^|\s]/.test(id) ? id.trim().replace(/\|+$/, '') : null);
   // 沒登入、或 YouTube 改了欄位名稱時是 null
-  const account = () => {
-    const id = window.ytcfg?.get?.('DATASYNC_ID');
-    return typeof id === 'string' && /[^|\s]/.test(id) ? id : null;
-  };
+  const account = () => tidy(window.ytcfg?.get?.('DATASYNC_ID'));
   const readMark = () => {
     const raw = localStorage.getItem(KEY);
     try {
@@ -36,7 +35,7 @@
       try { localStorage.removeItem(KEY); } catch (e2) { console.warn('[WL cleaner] 也拿不掉舊的帳號記號', e2); }
     }
   };
-  window.__wlAccount = { account, readMark, claim };
+  window.__wlAccount = { account, tidy, readMark, claim };
 
   claim(null, true);
   // ytcfg 在 HTML 前段的 script 裡，解析到就讀得到，不必等整頁載入完
