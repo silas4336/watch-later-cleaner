@@ -88,6 +88,8 @@ const newBrowser = () => {
     },
   };
 };
+// 排序的代號（其他專案從真的帳號擷取到的：0 手動、1 最新、2 最舊；後面三個是編的）
+const setOrder = (title) => ({ action: 'ACTION_SET_PLAYLIST_VIDEO_ORDER', playlistVideoOrder: SORT_TITLES.indexOf(title) });
 function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit = () => {}, sortIdx = 2, sortTitles = SORT_TITLES, chip = sortTitles[sortIdx], onSort = () => {}, onLoad = () => {}, noReply = [], reply, headers = {}, how = 'request', hasApp = true, browser = newBrowser(), fast = false, account = 'A||', age = 0, sentAt = 0, loading = false, browse, staleNext, patience = 5 } = {}) {
   // loading：頁面還在載入，只跑了 document_start 的腳本；之後呼叫 idle() 才跑其他的
   // age：腳本執行時這一頁已經開了多久（毫秒）；sentAt：開了多久之後才送出頁面請求（前面有轉址）
@@ -122,7 +124,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
   const rows = Array.from({ length: n }, (_, i) => makeRow(video(i)));
   const body = new El('body');
   const chips = [chip].flat().filter(Boolean).map((t) => Object.assign(new El('chip-view-model'), { textContent: t }));
-  const sort = { data: { subMenuItems: sortTitles.map((title, i) => ({ title, selected: i === sortIdx, serviceEndpoint: { sortTo: i } })) }, closest: () => null };
+  const sort = { data: { subMenuItems: sortTitles.map((title, i) => ({ title, selected: i === sortIdx, serviceEndpoint: { sortTo: i, playlistEditEndpoint: { playlistId: 'WL', actions: [setOrder(title)] } } })) }, closest: () => null };
   const next = { data: { continuationEndpoint: { loadMore: true } }, closest: () => null };
   const page = {
     location: { search: '?list=WL', pathname: '/playlist', reloaded: 0, reload() { this.reloaded++; } },
@@ -132,7 +134,7 @@ function boot({ n = 5, statuses = [], https = [], continuation = false, onEdit =
     resolveCommand(cmd) {
       // 換排序與載入下一頁預設什麼都不做，模擬逾時
       if (cmd.loadMore) return onLoad(rows, page, cmd);
-      if (!cmd.playlistEditEndpoint) {
+      if ('sortTo' in cmd) {
         // 換排序是一份新的回應，「載入更多」的指令也跟著換；staleNext 是測它比影片晚換的情況
         const fresh = () => { next.data = { continuationEndpoint: { loadMore: true, sortTo: cmd.sortTo } }; };
         if (staleNext) staleNext(fresh); else fresh();
@@ -2334,7 +2336,7 @@ test('YouTube 拒絕這批（HTTP 400、404 等）：重試也不會成功，馬
 // 比較像真的 YouTube：畫面一變就通知 MutationObserver（其他測試只在等待到期時才檢查）；每份清單在伺服器上各有自己的排序設定；換排序和刪除一樣走 edit_playlist，回應裡帶新的清單內容，畫面晚一點才換。
 // lists：各清單目前的排序（鍵是清單 ID）；same：送了和目前一樣的排序時，'silent' 連請求都不送、'ack' 只回成功、'reload' 照樣重新載入；
 // chip：排序標籤，null 是讀不到；render(draw, k)：第 k 次換排序的畫面什麼時候換；extra(k)：第 k 次換排序的回應多帶什麼；
-// deaf：YouTube 不理會的排序選項；page：畫面只有前幾部（長清單的第一頁）；lag：換排序的回應要幾毫秒才到
+// deaf：YouTube 不理會的排序選項；blind：回應裡看不到清單內容（YouTube 改了格式）；page：畫面只有前幾部（長清單的第一頁）；lag：換排序的回應要幾毫秒才到
 const ORDER = {
   '新增日期（最舊）': (ids) => ids,
   '新增日期（最新）': (ids) => ids.toReversed(),
@@ -2343,14 +2345,14 @@ const ORDER = {
   '手動': (ids) => [...ids.slice(2), ...ids.slice(0, 2)],
 };
 const [OLD, NEW] = ['新增日期（最舊）', '新增日期（最新）'];
-function tube({ lists = { WL: OLD }, n = 5, same = 'silent', chip = null, render = (draw) => draw(), extra = () => ({}), deaf = [], page = n, lag = 0, onEdit, ...rest } = {}) {
+function tube({ lists = { WL: OLD }, n = 5, same = 'silent', chip = null, render = (draw) => draw(), extra = () => ({}), deaf = [], blind = false, page = n, lag = 0, patience = 25, onEdit, ...rest } = {}) {
   const server = structuredClone(lists), log = [], all5 = Array.from({ length: n }, (_, i) => i);
   let renew = () => {}, k = 0;
   const content = (pid) => ORDER[server[pid]](all5).slice(0, page).map((i) => video(i, pid));
   const show = (list) => { p.rows.splice(0, p.rows.length, ...list.map((d) => makeRow(d))); p.mutate(); };
   const draw = (pid) => { renew(); show(content(pid)); };
   const p = boot({
-    n: 0, chip, patience: 25, staleNext: (fresh) => { renew = fresh; }, onEdit: (ep, page, i) => onEdit?.(p, ep, i),
+    n: 0, chip, patience, staleNext: (fresh) => { renew = fresh; }, onEdit: (ep, page, i) => onEdit?.(p, ep, i),
     onSort: (rows, page, title) => {
       const pid = new URLSearchParams(page.location.search).get('list');
       log.push(title);
@@ -2360,8 +2362,8 @@ function tube({ lists = { WL: OLD }, n = 5, same = 'silent', chip = null, render
       // 換好的內容在這時就定了，之後再換排序不影響已經送出的回應
       const list = content(pid), fresh = renew;
       p.userEdit(
-        { playlistId: pid, actions: [{ action: 'ACTION_SET_PLAYLIST_VIDEO_ORDER' }] },
-        new Promise((r) => setTimeout(r, lag, { status: 'STATUS_SUCCEEDED', ...extra(turn), ...(!again && { onResponseReceivedActions: [{ reloadContinuationItemsCommand: { continuationItems: list.map((d) => ({ playlistVideoRenderer: d })) } }] }) })),
+        { playlistId: pid, actions: [setOrder(title)] },
+        new Promise((r) => setTimeout(r, lag, { status: 'STATUS_SUCCEEDED', ...extra(turn), ...(!again && !blind && { onResponseReceivedActions: [{ reloadContinuationItemsCommand: { continuationItems: list.map((d) => ({ playlistVideoRenderer: d })) } }] }) })),
       ).then(() => { if (!again) render(() => { fresh(); show(list); }, turn); });
     },
     ...rest,
@@ -2451,7 +2453,7 @@ test('其實是最新在前、YouTube 兩個排序都不理會：不刪，並說
   const p = tube({ lists: { WL: NEW }, deaf: [OLD, NEW] });
   assert.deepEqual(await del(p), []);
   assert.match(p.status(), UNSURE);
-  assert.match(p.status(), /先選「新增日期（最新）」/, '改成最舊的話 YouTube 又不會重新載入，會再卡一次');
+  assert.match(p.status(), /選「新增日期（最新）」.*重新整理/, '改成最舊的話 YouTube 又不會重新載入，會再卡一次');
 });
 
 test('其實是最新在前、只有「最舊」不理會：不刪', async () => {
@@ -2530,7 +2532,7 @@ test('確認排序途中切到別份清單、或按停止：不刪', async () =>
 test('切回最舊時畫面沒有換、停在最新在前（伺服器上已經是最舊，再送也不理會）：不刪；再按一次就換得過來，刪的是最舊的', async () => {
   const p = tube({ render: (draw, k) => { if (k !== 2) draw(); } });
   assert.deepEqual(await del(p), []);
-  assert.match(p.status(), UNSURE);
+  assert.match(p.status(), /^錯誤：.*沒有刪除任何影片/);
   assert.deepEqual([p.server.WL, p.rows[0].data.setVideoId], [OLD, 's4']);
   assert.deepEqual(await del(p), ['s0', 's1'], p.status());
 });
@@ -2542,7 +2544,7 @@ test('確認到一半使用者用 YouTube 的選單換了別的排序（有請�
       if (k !== at) return;
       p.server.WL = '發布日期（最舊）';
       const list = [0, 4, 3, 2, 1].map((i) => video(i));
-      p.userEdit({ playlistId: 'WL', actions: [{ action: 'ACTION_SET_PLAYLIST_VIDEO_ORDER' }] },
+      p.userEdit({ playlistId: 'WL', actions: [setOrder('發布日期（最舊）')] },
         { status: 'STATUS_SUCCEEDED', contents: list.map((d) => ({ playlistVideoRenderer: d })) });
       p.draw('WL');
     } });
@@ -2569,13 +2571,14 @@ test('按下時自己選的排序還在載入，換好後「最舊」只是重�
 });
 
 test('剛用 YouTube 的選單選了「最新」就按刪除，它的畫面比我們的指令晚換：不能把它當成「換成最舊在前」', async () => {
-  // late：使用者選的「最新」的回應到了之後，畫面隔幾毫秒才換；我們的指令的回應或畫面可能比它更晚。長清單的第一頁兩邊沒有共同的影片
-  for (const n of [5, 20]) for (const late of [1, 6, 12]) for (const slow of [{ render: (draw) => setTimeout(draw, 15) }, { lag: 15 }]) {
+  // late：使用者選的「最新」的回應到了之後，畫面隔幾毫秒才換；我們的指令的回應或畫面可能比它更晚，或 YouTube 沒有理會。
+  // 長清單的第一頁兩邊沒有共同的影片
+  for (const n of [5, 20]) for (const late of [1, 6, 12]) for (const slow of [{ render: (draw) => setTimeout(draw, 15) }, { lag: 15 }, { lag: 15, blind: true }, { deaf: [OLD] }]) {
     const p = tube({ n, page: 5, ...slow });
     p.server.WL = NEW;
     const newest = Array.from({ length: 5 }, (_, i) => video(n - 1 - i));
-    p.userEdit({ playlistId: 'WL', actions: [{ action: 'ACTION_SET_PLAYLIST_VIDEO_ORDER' }] },
-      { status: 'STATUS_SUCCEEDED', contents: newest.map((d) => ({ playlistVideoRenderer: d })) })
+    p.userEdit({ playlistId: 'WL', actions: [setOrder(NEW)] },
+      { status: 'STATUS_SUCCEEDED', contents: slow.blind ? [] : newest.map((d) => ({ playlistVideoRenderer: d })) })
       .then(() => setTimeout(() => p.show(newest), late));
     const what = `${n} 部、晚 ${late} 毫秒、${Object.keys(slow)}`;
     assert.ok((await del(p)).every((id) => ['s0', 's1'].includes(id)), `${what}：${ids(p)}`);
@@ -2603,4 +2606,80 @@ test('換排序的回應裡有幾部沒有顯示在畫面上：順序對得上�
     p.rows.splice(2, 1);
     assert.deepEqual(await del(p), ['s0', 's1'], p.status());
   }
+});
+
+// ---- 隨機情境（排序）：清單原本的排序、標籤準不準、YouTube 理不理會同一個排序、回應與畫面各慢多少都隨機；
+// 途中使用者自己換排序、捲動載入、切到別份清單。不管怎麼組合，送出的每一部都必須真的是那份清單最早加入的 N 部
+async function randomSort(seed) {
+  const rand = rng(seed), int = (n) => Math.floor(rand() * n), chance = (x) => rand() < x, pick = (a) => a[int(a.length)];
+  const titles = Object.keys(ORDER), n = 1 + int(14), page = 2 + int(6), want = 1 + int(3), trace = [];
+  const lists = { WL: pick(titles), PL2: pick(titles) };
+  // 沒有人干擾、YouTube 也會理會不同的排序：一定要刪得成
+  const calm = chance(0.4), chips = chance(0.5);
+  const act = (f) => setTimeout(f, int(60));
+  const p = tube({
+    n, page: Math.min(n, page), lists, same: pick(['silent', 'ack', 'reload']), chip: chips ? lists.WL : null,
+    lag: int(8), render: (draw) => (chance(0.3) ? draw() : setTimeout(draw, int(calm ? 6 : 25))),
+    deaf: calm || chance(0.7) ? [] : [pick([OLD, NEW])],
+    browse: () => new Promise((r) => setTimeout(r, int(20), {})), patience: 80,
+  });
+  const choose = (title) => {
+    // 使用者打開 YouTube 的排序選單選一個：標籤和影片誰先變不一定
+    const pid = new URLSearchParams(p.page.location.search).get('list');
+    p.pageClick();
+    trace.push(`選 ${pid} ${title}`);
+    p.server[pid] = title;
+    const list = ORDER[title](Array.from({ length: n }, (_, i) => i)).slice(0, page).map((i) => video(i, pid));
+    const here = () => p.page.location.search === `?list=${pid}`;
+    if (chips) setTimeout(() => { if (here()) p.chips[0].textContent = title; }, int(10));
+    p.userEdit({ playlistId: pid, actions: [setOrder(title)] },
+      new Promise((r) => setTimeout(r, int(10), { status: 'STATUS_SUCCEEDED', contents: list.map((d) => ({ playlistVideoRenderer: d })) })))
+      .then(() => setTimeout(() => { if (here()) p.show(list); }, int(10)));
+  };
+  if (chance(0.4)) {
+    if (chance(0.5)) { p.set({ oldest: '1' }); await p.$('prev').onclick(); }
+    // 標籤有時留著上一份清單的、有時換成新的元件
+    p.go('PL2', chips && chance(0.5) ? { chips: [p.server.PL2] } : {});
+    trace.push('切到 PL2');
+  }
+  if (!calm) {
+    if (chance(0.4)) choose(pick(titles));
+    if (chance(0.3)) act(() => choose(pick(titles)));
+    if (chance(0.3)) p.ctx.fetch('https://www.youtube.com/youtubei/v1/browse');
+    if (chance(0.15)) act(() => p.go('PL2'));
+  }
+  p.set({ ...REAL, oldest: String(want) });
+  for (let k = 0; k < 2 && !p.page.location.reloaded; k++) await p.$('del').onclick();
+  const wrong = ids(p).filter((id) => +id.slice(1) >= want);
+  const stuck = calm && ids(p).length !== Math.min(want, n, page);
+  return { sent: ids(p).length, bad: wrong.length || stuck ? [`seed ${seed}：${JSON.stringify({ lists, n, page, want, chips, calm, trace, log: p.log, sent: p.sent, status: p.status() })}`] : [] };
+}
+test('隨機情境（排序）：刪的永遠是真正最早加入的 N 部；沒有干擾時一定刪得成', async () => {
+  // 要多跑：WLC_ROUNDS=5000 WLC_SEED=1000 node --test --test-name-pattern=排序 tests/panel.test.js
+  const first = Number(process.env.WLC_SEED ?? 1), rounds = Number(process.env.WLC_ROUNDS ?? 200), all = [];
+  for (let at = 0; at < rounds; at += 40) {
+    all.push(...await Promise.all(Array.from({ length: Math.min(40, rounds - at) }, (_, i) => randomSort(first + at + i))));
+  }
+  const bad = all.flatMap((r) => r.bad);
+  assert.equal(bad.length, 0, `${bad.length} 個問題，前幾個：\n${bad.slice(0, 5).join('\n')}`);
+  assert.ok(all.filter((r) => r.sent).length > rounds / 3, '情境要真的跑到刪除');
+});
+
+test('YouTube 改了回應格式、看不到清單內容：從最新換成最舊照常能用；本來就是最舊時確認不了，不刪並說怎麼處理', async () => {
+  const p = tube({ lists: { WL: NEW }, blind: true });
+  assert.deepEqual(await del(p), ['s0', 's1'], p.status());
+  const q = tube({ blind: true });
+  assert.deepEqual(await del(q), []);
+  assert.match(q.status(), UNSURE);
+  // 照提示選「最新」再重新整理，就是上面那種情況
+});
+
+test('換排序後影片一部一部出現：等大半都在了才算換好，不會只選到先出現的', async () => {
+  const p = tube({ lists: { WL: NEW }, render: (draw) => {
+    draw();
+    const rest = p.rows.splice(1);
+    p.mutate();
+    setTimeout(() => { p.rows.push(...rest); p.mutate(); }, 8);
+  } });
+  assert.deepEqual(await del(p), ['s0', 's1'], p.status());
 });

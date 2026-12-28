@@ -163,13 +163,30 @@
     const ms = /^\s*\d+\s*$/.test(v) ? v * 1000 : Date.parse(v) - Date.now();
     return Number.isNaN(ms) ? undefined : Math.max(0, ms);
   };
-  // 送出換排序指令之後才發出的請求，回應裡的清單內容（每個回應一串 setVideoId，照順序）。
+  // 送出換排序指令之後才發出的請求：lists 是回應裡的清單內容（每個回應一串 setVideoId，照順序），mixed 是使用者這時候也換了別的排序。
   // 哪一個請求記到哪一次指令，在請求送出的當下就決定，遲到的回應不會算到下一個指令頭上
   let heard = null;
   // 不管包在哪一層：換排序的內容可能在 edit_playlist 的回應裡，也可能在之後另一個載入清單的回應裡
   const rowsIn = (j) => (j && typeof j === 'object'
     ? Object.entries(j).flatMap(([k, v]) => (k === 'playlistVideoRenderer' ? [v?.setVideoId] : rowsIn(v))) : []);
-  const hear = (into, j) => { const ids = into ? rowsIn(j) : []; if (ids.length) into.push(ids); };
+  // needProof：從此換排序都要看到對得上的回應內容才算數。看過一次就知道這個頁面看得到，之後畫面變了卻沒有內容就很可疑；
+  // 有過沒反應或逾時的指令也一樣，之後畫面的變化可能是它遲來的結果。都沒有的話只看畫面，免得 YouTube 改了回應格式就完全不能用
+  let needProof = false;
+  const hear = (into, j) => {
+    const ids = into || !needProof ? rowsIn(j) : [];
+    if (!ids.length) return;
+    needProof = true;
+    into?.lists.push(ids);
+  };
+  // 換排序的指令長這樣：playlistEditEndpoint.actions 裡一個 SET_PLAYLIST_VIDEO_ORDER，playlistVideoOrder 是排序的代號（0 手動、1 最新、2 最舊）。
+  // 代號只用來分辨是不是同一個排序，讀不到時改看送了幾次
+  const sortCode = (actions) => actions?.find?.((x) => x.action === 'ACTION_SET_PLAYLIST_VIDEO_ORDER');
+  const noteSort = (into, actions) => {
+    const set = into && sortCode(actions);
+    if (!set) return;
+    into.asked++;
+    if (into.code === undefined || set.playlistVideoOrder === undefined ? into.asked > 1 : set.playlistVideoOrder !== into.code) into.mixed = true;
+  };
   // w 是送出當下在等的那一批：重試的內容和第一次一樣，要靠它分出是哪一次的回應
   async function track(w, reading, sending, into) {
     const replied = sending.then(
@@ -188,6 +205,7 @@
       return;
     }
     const { playlistId: pid, actions } = req;
+    noteSort(into, actions);
     const removed = actions.filter((x) => x.action === 'ACTION_REMOVE_VIDEO' && x.setVideoId).map((x) => x.setVideoId);
     const ours = w && !w.seen && w.pid === pid && removed.length === actions.length && w.key === keyOf(removed);
     if (ours) w.seen = true;
@@ -318,10 +336,9 @@
   // 送出排序指令，等畫面上原本的影片資料全部換掉（只看第一部的話，新舊混在一起時就會誤以為換好了）。回傳：
   // before：送出前一刻的畫面。要在這裡記：等別的清單回來的時候畫面可能變過，那次變化不能算成這個指令的效果
   // swapped：false 是送出後畫面完全沒動。多半是已經在這個排序、YouTube 就不重新載入；不算錯，但也不能證明什麼，由呼叫端確認
-  // 送出後收到了清單內容的話，畫面要和它對得上才算換好：使用者剛用選單換了別的排序時，那次的畫面可能這時候才出現。
-  // strict：沒有收到內容、對不了的也不算
-  const UNSURE = '無法確認清單是不是「最舊在前」，沒有刪除任何影片。請在 YouTube 的排序選單先選「新增日期（最新）」，等清單換好再按一次；還是不行就重新整理頁面';
-  async function applySort(which, strict = false) {
+  // 送出後收到了清單內容的話，畫面要和它對得上才算換好：使用者剛用選單換了別的排序時，那次的畫面可能這時候才出現
+  const UNSURE = '無法確認清單是不是「最舊在前」，沒有刪除任何影片。請在 YouTube 的排序選單選「新增日期（最新）」，等清單換好、重新整理頁面後再按一次';
+  async function applySort(which) {
     const found = sortItems().filter((s) => titleIs(which, s.title));
     const ep = found.length === 1 && found[0].serviceEndpoint;
     if (!ep) {
@@ -337,19 +354,21 @@
     sortedHead = null;
     if (which === NEWEST) chipStale = true;
     const before = snap(), old = new Set(items().map((e) => e.data)), oldMore = more();
-    const told = heard = [];
-    // 收到的內容照順序接起來（同一份給了兩次只算一次、自動載入的下一頁接在後面），畫面開頭要依同樣的順序顯示其中大半。
-    // 不要求每一部都在：有的可能沒有顯示出來。途中使用者自己又換了別的排序時會多一份不同的內容，接起來就對不上
+    const told = heard = { code: sortCode(ep.playlistEditEndpoint?.actions)?.playlistVideoOrder, asked: 0, lists: [], mixed: false };
+    // 收到的內容接起來（自動載入的下一頁接在後面；同一份給兩次不影響）就是整個畫面：畫面上不能有內容裡沒有的影片，順序也要相同，
+    // 每一份內容都要有大半在畫面上。不要求每一部都在：有的可能沒有顯示出來
     const matched = () => {
-      const all = [...new Set(told.flat())], shown = new Set(order()), ids = all.filter((id) => shown.has(id));
-      return ids.length * 2 > all.length && startsWith(ids);
+      const shown = new Set(order());
+      return [...new Set(told.lists.flat())].filter((id) => shown.has(id)).join() === [...shown].join()
+        && told.lists.every((ids) => ids.filter((id) => shown.has(id)).length * 2 > ids.length);
     };
     const done = () => {
+      if (told.mixed) return true;
       const now = items();
-      return now.length > 0 && !loadingLists.size && !staleMore(oldMore) && !now.some((e) => old.has(e.data)) && (told.length ? matched() : !strict);
+      return now.length > 0 && !loadingLists.size && !staleMore(oldMore) && !now.some((e) => old.has(e.data)) && (told.lists.length ? matched() : !needProof);
     };
     // YouTube 還有動靜：請求還沒回來，或回應給了和畫面不同的內容、還沒顯示出來
-    const coming = () => loadingLists.size > 0 || (told.length > 0 && !matched());
+    const coming = () => loadingLists.size > 0 || (told.lists.length > 0 && !matched());
     let swapped;
     try {
       app().resolveCommand(ep);
@@ -361,11 +380,13 @@
     }
     // 資料可能分幾次填進來，先等齊再比順序；等不到就照有資料的比，比不出來由 reordered 擋下
     if (swapped) await filled();
+    else needProof = true;
     bail();
+    if (told.mixed) throw new Error('確認排序的時候清單又被換成別的排序，沒有刪除任何影片。請再按一次');
     // 換到一半、或還在路上：不知道畫面是哪個排序的，不能往下
     const now = items();
     if (!swapped && (coming() || more() !== oldMore || now.length !== old.size || !now.every((e) => old.has(e.data)))) {
-      throw new Error(strict ? UNSURE : '切換排序逾時，沒有刪除任何影片。請重新整理頁面後再試');
+      throw new Error(coming() ? '切換排序逾時，沒有刪除任何影片。請重新整理頁面後再試' : UNSURE);
     }
     return { before, swapped };
   }
@@ -400,13 +421,11 @@
       // 順序沒變：可能本來就是最舊在前（YouTube 收到同一個排序多半不重新載入），也可能指令沒生效。
       // 切到「最新」再切回來，順序有跟著變才算數
       say('確認排序方向…');
-      // 剛才完全沒有反應的話，也可能只是很慢：它的結果要是拖到下一步才出現，每一步都差一拍，看起來一樣有跟著變。
-      // 所以之後每一步的畫面都要和該次指令的回應內容對得上
-      const strict = !first.swapped;
-      const { before: start, swapped } = await applySort(NEWEST, strict);
+      // 剛才完全沒有反應的話，也可能只是很慢：它的結果要是拖到下一步才出現，每一步都差一拍，看起來一樣有跟著變（見 needProof）
+      const { before: start, swapped } = await applySort(NEWEST);
       if (!swapped) throw new Error(UNSURE);
       const newest = snap();
-      const back = await applySort(OLDEST, strict);
+      const back = await applySort(OLDEST);
       if (!back.swapped) throw new Error('切回「新增日期（最舊）」時沒有反應，沒有刪除任何影片。清單現在可能是「新增日期（最新）」，請再按一次；還是不行就重新整理頁面');
       const oldest = snap();
       // 原本是最舊在前就要變回原本的樣子；不然原本就要是最新在前（第一次的指令沒生效，這次才換過來）。兩個都不是就不知道發生了什麼事
