@@ -283,3 +283,14 @@ test('排除關鍵字：標題用彎引號、別種橫線、波浪號或間隔�
   assert.equal(picked({ kw: 'dont' }, 'Don\u2019t'), false);
   assert.equal(picked({ kw: 'ス-パ-' }, 'スーパー'), false);
 });
+
+test('錯誤帶著欄位 ID，面板才能標出是哪一格', () => {
+  const field = (fn) => { try { fn(); } catch (e) { return e.field; } return null; };
+  assert.equal(field(() => parseFilters({ keep: '-5' })), 'keep');
+  assert.equal(field(() => parseFilters({ age: 'x' })), 'age');
+  assert.equal(field(() => parseFilters({ watch: 'nope' })), 'watch');
+  assert.equal(field(() => parseFilters({ oldest: '0' })), 'oldest');
+  assert.equal(field(() => runSettings({ size: '0.5', gap: '' })), 'size');
+  assert.equal(field(() => runSettings({ size: '', gap: '-1' })), 'gap');
+  assert.equal(field(() => runSettings({ size: '', gap: '3601' })), 'gap');
+});
